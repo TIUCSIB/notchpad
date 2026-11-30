@@ -31,6 +31,8 @@ const codeMode = ref(false)
 const menuStyle = ref<Record<string, string>>({})
 // 色板/表格/语言弹层比菜单宽得多:靠边时改对齐方向,菜单本身始终贴着选区
 const popupAlign = ref<'left' | 'center' | 'right'>('center')
+// 表格/代码弹层较高,菜单贴近顶部时改为向下展开,避免被窗口上沿裁掉
+const popupBelow = ref(false)
 const { colorPopup, highlightPopup, tablePopup, codePopup, closeAll, toggle } = useFontPopups()
 
 // 鼠标拖选过程中不弹菜单,松手后再显示,避免浮层挡住选区
@@ -84,8 +86,8 @@ function update() {
   const selTop = domRect ? domRect.top : Math.min(start.top, end.top)
   const selBottom = domRect ? domRect.bottom : Math.max(start.bottom, end.bottom)
 
-  // 菜单本身很窄,只留半宽;色板靠边时用 popupAlign 换方向
-  const x = Math.min(Math.max((selLeft + selRight) / 2, 40), window.innerWidth - 40)
+  // 菜单本身不只一个按钮(字色/底色/表格),按实际半宽留边,避免贴左/右被裁
+  const x = Math.min(Math.max((selLeft + selRight) / 2, 52), window.innerWidth - 52)
   popupAlign.value = x < 170 ? 'left' : x > window.innerWidth - 170 ? 'right' : 'center'
 
   // 优先放在选区上方;上方放不下才翻到下方,并保证整块菜单不出窗口
@@ -97,6 +99,12 @@ function update() {
     Math.max(aboveTop >= 8 ? aboveTop : belowTop, 8),
     window.innerHeight - menuH - 8
   )
+
+  // 表格语言弹层大约 190px 高:上方不够且下方更宽裕时向下展开
+  const estimatedPopupHeight = 190
+  const spaceAbove = top - 8
+  const spaceBelow = window.innerHeight - top - menuH - 8
+  popupBelow.value = spaceAbove < estimatedPopupHeight && spaceBelow > spaceAbove
 
   menuStyle.value = { left: `${x}px`, top: `${top}px` }
   visible.value = true
@@ -240,7 +248,11 @@ onBeforeUnmount(() => {
           </button>
           <div
             class="popup-anchor"
-            :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+            :class="{
+              below: popupBelow,
+              left: popupAlign === 'left',
+              right: popupAlign === 'right'
+            }"
           >
             <div class="popup-centerer">
               <AnimatePresence>
@@ -279,7 +291,11 @@ onBeforeUnmount(() => {
           </button>
           <div
             class="popup-anchor"
-            :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+            :class="{
+              below: popupBelow,
+              left: popupAlign === 'left',
+              right: popupAlign === 'right'
+            }"
           >
             <div class="popup-centerer">
               <AnimatePresence>
@@ -318,7 +334,11 @@ onBeforeUnmount(() => {
             </button>
             <div
               class="popup-anchor"
-              :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+              :class="{
+                below: popupBelow,
+                left: popupAlign === 'left',
+                right: popupAlign === 'right'
+              }"
             >
               <div class="popup-centerer">
                 <AnimatePresence>
@@ -359,7 +379,11 @@ onBeforeUnmount(() => {
           </button>
           <div
             class="popup-anchor"
-            :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+            :class="{
+              below: popupBelow,
+              left: popupAlign === 'left',
+              right: popupAlign === 'right'
+            }"
           >
             <div class="popup-centerer">
               <AnimatePresence>

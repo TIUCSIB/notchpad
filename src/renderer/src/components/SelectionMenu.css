@@ -59,6 +59,14 @@
   z-index: 100;
 }
 
+/* 上方空间不够时向下展开(表格/代码语言弹层较高) */
+.popup-anchor.below {
+  top: 100%;
+  bottom: auto;
+  margin-top: 6px;
+  margin-bottom: 0;
+}
+
 .popup-centerer {
   transform: translateX(-50%);
 }

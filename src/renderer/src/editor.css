@@ -256,6 +256,13 @@ body,
 }
 
 /* --- Table --- */
+/* 列多时 Tiptap 会给 table 设置 min-width,让 wrapper 内部横滚而不是撑破内容区 */
+.editor-content .tableWrapper {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
 .editor-content table {
   width: 100%;
   margin: 10px 0;
