@@ -21,7 +21,6 @@ import { usePages } from './composables/usePages'
 import { useEditorSetup, colorOptions, highlightColors } from './composables/useEditorSetup'
 import { setImportLimitProvider } from './utils/dataConverter'
 import { extractPageTitle, unnamedTitle } from './utils/pageTitle'
-import { collectTodos } from './utils/todo'
 import { closeSlashMenu } from './extensions/slashMenu'
 
 const {
@@ -155,16 +154,10 @@ const {
 
 // 药丸显示内容(时钟/一言/天气/自定义文字,按设置轮播);一言与天气由 feeds 调度拉取
 const { quoteText: pillQuote, weatherText: pillWeather } = usePillFeeds(appSettings, isNotched)
-// 待办来源:汇总所有页面里未勾选的任务;内容只在页面保存后变化,计算量可控
-const pillTodo = computed(() => {
-  const { total } = collectTodos(pages.value)
-  return total > 0 ? `${total} 待办` : ''
-})
 const { displayText: pillText, currentSource: pillSource } = usePillContent(
   appSettings,
   pillQuote,
-  pillWeather,
-  pillTodo
+  pillWeather
 )
 
 watch(

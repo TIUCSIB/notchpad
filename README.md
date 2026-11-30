@@ -43,7 +43,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ## 它长什么样
 
-应用启动后自动收起为屏幕顶部中央的小药丸（顶部齐平、底部圆润），悬浮或点击即可展开完整编辑区，收起时带弹性弹簧动画。收起状态下药丸还能轮播时钟、一言、天气、待办或自定义文字——不打开也能瞥一眼有用信息。
+应用启动后自动收起为屏幕顶部中央的小药丸（顶部齐平、底部圆润），悬浮或点击即可展开完整编辑区，收起时带弹性弹簧动画。收起状态下药丸还能轮播时钟、一言、天气或自定义文字——不打开也能瞥一眼有用信息。
 
 ![药丸轮播](.github/pill-diagram.svg)
 
@@ -110,14 +110,13 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ## 药丸信息源
 
-收起状态下，药丸在五个信息源之间轮播，展开后自动让位给编辑器：
+收起状态下，药丸在四个信息源之间轮播，展开后自动让位给编辑器：
 
 | 来源 | 内容 | 说明 |
 | --- | --- | --- |
 | 时钟 | `10/15 二 09:21` | 月日 + 星期单字 + 时间 |
 | 一言 | 每次一句 | [hitokoto](https://hitokoto.cn/) 在线 API，可按分类筛选；离线自动兜底为本地语录 |
 | 天气 | `21° 阴` | [和风天气](https://dev.qweather.com/)，填入开发者 Key 与城市名即可，支持自定义 API Host |
-| 待办 | `3 待办` | 自动汇总所有页面任务列表里未勾选的项目，没有待办时自动跳过 |
 | 自定义 | 任意文字 | 设置里自己填 |
 
 一言更新频率可调（5 分钟 ~ 每天 / 每次收起时），天气可调（30 分钟 ~ 每天）；两者仅在药丸来源里启用时才联网拉取，失败静默回落，不影响其他轮播项。网络请求由 Rust 侧发起（8 秒超时、城市 ID 缓存），不受 WebView CORS/CSP 限制。
@@ -222,7 +221,7 @@ src/renderer/                     # 前端（通过 window.api 桥接 Rust）
     │                             # usePillFeeds / useEditorSetup / useDragReorder / useFontPopups /
     │                             # useApiErrors
     ├── extensions/               # fontSize.ts（字号 Mark）/ slashMenu.ts（斜杠菜单扩展）
-    ├── utils/                    # dataConverter / pageTitle / wallpaper / fonts / todo
+    ├── utils/                    # dataConverter / pageTitle / wallpaper / fonts
     ├── directives/jelly.ts       # Jelly 弹跳动画指令
     └── __tests__/                # Vitest 单元测试
 

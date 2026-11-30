@@ -37,7 +37,7 @@ import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../themes'
 import { check } from '@tauri-apps/plugin-updater'
 import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
-import type { BackupInfo, DeletedPageSummary } from '../api/bridge'
+import type { DeletedPageSummary } from '../api/bridge'
 import { FALLBACK_FONT_OPTIONS } from '../utils/fonts'
 
 const props = defineProps<{
@@ -98,12 +98,6 @@ const trashItems = ref<DeletedPageSummary[]>([])
 const restoringId = ref<number | null>(null)
 const trashOpen = ref(false)
 
-// 每日备份:列表 + 二次确认恢复(恢复只替换数据库,附件仍用当前目录)
-const backupItems = ref<BackupInfo[]>([])
-const backupsOpen = ref(false)
-const restoringBackup = ref('')
-const pendingRestore = ref('')
-let pendingRestoreTimer: ReturnType<typeof setTimeout> | null = null
 // 设置面板分区:外观 / 通用 / 数据 / 快捷键 / 彩蛋 / 关于
 type SettingsTab = 'appearance' | 'general' | 'data' | 'shortcuts' | 'easter' | 'about'
 const tabs: { key: SettingsTab; label: string }[] = [
@@ -174,75 +168,6 @@ async function refreshTrash() {
   } catch (e) {
     console.error('[Notchpad] refreshTrash failed:', e)
     trashItems.value = []
-  }
-}
-
-async function refreshBackups() {
-  try {
-    backupItems.value = await window.api.listBackups()
-  } catch (e) {
-    console.error('[Notchpad] refreshBackups failed:', e)
-    backupItems.value = []
-  }
-}
-
-function toggleBackups() {
-  backupsOpen.value = !backupsOpen.value
-  if (backupsOpen.value) void refreshBackups()
-}
-
-/** 第一次点只是选中,3 秒内再点一次才真正恢复 */
-function requestRestoreBackup(name: string) {
-  if (restoringBackup.value) return
-  if (pendingRestore.value !== name) {
-    pendingRestore.value = name
-    if (pendingRestoreTimer) clearTimeout(pendingRestoreTimer)
-    pendingRestoreTimer = setTimeout(() => {
-      pendingRestore.value = ''
-      pendingRestoreTimer = null
-    }, 3000)
-    return
-  }
-  if (pendingRestoreTimer) {
-    clearTimeout(pendingRestoreTimer)
-    pendingRestoreTimer = null
-  }
-  pendingRestore.value = ''
-  void restoreBackup(name)
-}
-
-async function restoreBackup(name: string) {
-  restoringBackup.value = name
-  try {
-    // 恢复会替换整个库,先把当前防抖窗口内的编辑落库
-    await props.flushSave()
-    await window.api.restoreBackup(name)
-    // 备份里的设置也一起回来了:重新读设置并通知外层重载页面
-    await loadSettings(true)
-    emit('updateSettings', { ...settings.value, _reload: '1' })
-    // wakeMode/autoStart 有后端/系统侧状态,恢复后补一次同步
-    try {
-      await window.api.setSetting('wakeMode', settings.value.wakeMode || 'hover')
-      await window.api.setSetting('autoStart', settings.value.autoStart || 'false')
-    } catch (e) {
-      console.error('[Notchpad] sync settings after restore failed:', e)
-    }
-    flashSaved('备份已恢复,页面已重载')
-    await refreshTrash()
-    await refreshAttachStats()
-  } catch (e) {
-    console.error('[Notchpad] restoreBackup failed:', e)
-    flashSaved('恢复失败:' + (e instanceof Error ? e.message : String(e)))
-  } finally {
-    restoringBackup.value = ''
-  }
-}
-
-async function openBackupDir() {
-  try {
-    await window.api.openBackupDir()
-  } catch (e) {
-    console.error('[Notchpad] openBackupDir failed:', e)
   }
 }
 
@@ -355,7 +280,7 @@ async function cleanOrphanAttachments() {
   }
 }
 
-async function loadSettings(reset = false) {
+async function loadSettings() {
   try {
     const saved = await window.api.getSettings()
     const filtered = Object.fromEntries(
@@ -363,9 +288,7 @@ async function loadSettings(reset = false) {
         ([key, value]) => key in SETTINGS_DEFAULTS && value !== '' && value != null
       )
     )
-    settings.value = reset
-      ? { ...SETTINGS_DEFAULTS, ...filtered }
-      : { ...settings.value, ...filtered }
+    settings.value = { ...settings.value, ...filtered }
   } catch (e) {
     console.error('[Notchpad] settings loadSettings failed:', e)
   }
@@ -507,7 +430,7 @@ async function removeWallpaper() {
 }
 
 /** 药丸显示来源开关(多选,存逗号分隔;全关 = off) */
-function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'todo' | 'custom') {
+function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'custom') {
   const cur = new Set((settings.value.pillSources ?? 'off').split(',').map((x) => x.trim()))
   cur.delete('off')
   if (cur.has(key)) cur.delete(key)
@@ -515,7 +438,7 @@ function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'todo' | 'custom'
   save('pillSources', cur.size ? Array.from(cur).join(',') : 'off')
 }
 
-function pillSourceActive(key: 'clock' | 'quote' | 'weather' | 'todo' | 'custom') {
+function pillSourceActive(key: 'clock' | 'quote' | 'weather' | 'custom') {
   return (settings.value.pillSources ?? '').includes(key)
 }
 
@@ -598,13 +521,11 @@ watch(
     }
     refreshTrash()
     refreshAttachStats()
-    if (backupsOpen.value) refreshBackups()
   }
 )
 
 onBeforeUnmount(() => {
   if (savedTimer) clearTimeout(savedTimer)
-  if (pendingRestoreTimer) clearTimeout(pendingRestoreTimer)
 })
 </script>
 
@@ -997,7 +918,6 @@ onBeforeUnmount(() => {
                         { key: 'clock', label: '时钟' },
                         { key: 'quote', label: '一言' },
                         { key: 'weather', label: '天气' },
-                        { key: 'todo', label: '待办' },
                         { key: 'custom', label: '自定义' }
                       ]"
                       :key="src.key"
@@ -1232,47 +1152,6 @@ onBeforeUnmount(() => {
                       @click="cleanOrphanAttachments"
                     >
                       {{ cleaningAttachments ? '清理中...' : '清理未引用附件' }}
-                    </button>
-                  </div>
-                </div>
-
-                <div class="setting-divider" />
-
-                <div class="setting-row">
-                  <div class="setting-label">
-                    <Download :size="15" :stroke-width="2.5" />
-                    <span>每日备份</span>
-                  </div>
-                  <div class="setting-control">
-                    <button class="action-btn" @click="toggleBackups">
-                      {{ backupsOpen ? '收起' : '查看' }}
-                    </button>
-                    <button class="action-btn" @click="openBackupDir">打开目录</button>
-                  </div>
-                </div>
-                <div v-if="backupsOpen" class="trash-list">
-                  <div v-if="!backupItems.length" class="trash-empty">
-                    暂无备份(每天首次启动自动生成)
-                  </div>
-                  <div v-for="item in backupItems" :key="item.name" class="trash-item">
-                    <div class="trash-item-text">
-                      <span class="trash-item-title">{{ item.name }}</span>
-                      <span class="trash-item-meta">
-                        {{ formatBytes(item.bytes) }} · 仅数据库,图片使用当前附件目录
-                      </span>
-                    </div>
-                    <button
-                      class="action-btn"
-                      :disabled="!!restoringBackup"
-                      @click="requestRestoreBackup(item.name)"
-                    >
-                      {{
-                        restoringBackup === item.name
-                          ? '恢复中…'
-                          : pendingRestore === item.name
-                            ? '确认恢复?'
-                            : '恢复'
-                      }}
                     </button>
                   </div>
                 </div>

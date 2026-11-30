@@ -22,12 +22,6 @@ export interface DeletedPageSummary {
   deleted_at: string
 }
 
-/** 每日备份条目(后端 list_backups 返回) */
-export interface BackupInfo {
-  name: string
-  bytes: number
-}
-
 /** 快速记录结果(后端 append_to_inbox 返回) */
 export interface InboxAppendResult {
   pages: Page[]
@@ -156,10 +150,6 @@ const api = {
   isDbFallback: (): Promise<boolean> => invokeSafe('检查数据库回落', 'is_db_fallback'),
   /** 启动时的数据库提示(自定义路径不可用/损坏库恢复),null = 一切正常 */
   getDbNotice: (): Promise<string | null> => invokeSafe('读取数据库提示', 'get_db_notice'),
-  listBackups: (): Promise<BackupInfo[]> => invokeSafe('读取备份列表', 'list_backups'),
-  restoreBackup: (name: string): Promise<void> =>
-    invokeSafe('恢复备份', 'restore_backup', { name }),
-  openBackupDir: (): Promise<void> => invokeSafe('打开备份目录', 'open_backup_dir'),
   chooseDbDir: (): Promise<string | null> => invokeSafe('选择目录', 'choose_db_dir'),
   relocateDb: (targetDir: string): Promise<{ ok: boolean; path?: string; error?: string }> =>
     invokeSafe('迁移数据库', 'relocate_db', { targetDir }),

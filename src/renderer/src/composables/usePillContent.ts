@@ -5,7 +5,7 @@ import { ref, computed, watch, onUnmounted, type Ref } from 'vue'
  * 一言与天气的文本由 usePillFeeds 注入;一言离线兜底为每日本地语录。
  */
 
-export type PillSource = 'off' | 'clock' | 'quote' | 'weather' | 'todo' | 'custom'
+export type PillSource = 'off' | 'clock' | 'quote' | 'weather' | 'custom'
 
 const ROTATE_MS = 5000
 
@@ -25,13 +25,11 @@ function formatClock(d: Date): string {
  * @param settingsRef 应用设置(appSettings)
  * @param quoteTextRef 一言文本(usePillFeeds 提供,含离线兜底)
  * @param weatherTextRef 天气文案(usePillFeeds 提供,空 = 无数据)
- * @param todoTextRef 待办文案(App 汇总页面任务后传入,空 = 没有未完成项)
  */
 export function usePillContent(
   settingsRef: Ref<Record<string, string>>,
   quoteTextRef: Ref<string>,
-  weatherTextRef: Ref<string>,
-  todoTextRef?: Ref<string>
+  weatherTextRef: Ref<string>
 ) {
   const now = ref(new Date())
   const clockTimer: ReturnType<typeof setInterval> = setInterval(() => {
@@ -41,13 +39,13 @@ export function usePillContent(
 
   const clockText = computed(() => formatClock(now.value))
 
-  /** 参与轮播的来源列表,顺序:时钟 → 一言 → 天气 → 待办 → 自定义 */
+  /** 参与轮播的来源列表,顺序:时钟 → 一言 → 天气 → 自定义 */
   const sources = computed<PillSource[]>(() => {
     const raw = settingsRef.value.pillSources ?? 'off'
     const list = raw
       .split(',')
       .map((s) => s.trim())
-      .filter((s): s is PillSource => ['clock', 'quote', 'weather', 'todo', 'custom'].includes(s))
+      .filter((s): s is PillSource => ['clock', 'quote', 'weather', 'custom'].includes(s))
     return list
   })
 
@@ -59,7 +57,6 @@ export function usePillContent(
       if (s === 'custom') return !!customText.value
       if (s === 'weather') return !!weatherTextRef.value
       if (s === 'quote') return !!quoteTextRef.value
-      if (s === 'todo') return !!todoTextRef?.value
       return true
     })
   )
@@ -92,7 +89,6 @@ export function usePillContent(
     if (pick === 'clock') return clockText.value
     if (pick === 'quote') return quoteTextRef.value
     if (pick === 'weather') return weatherTextRef.value
-    if (pick === 'todo') return todoTextRef?.value ?? ''
     return customText.value
   })
 
