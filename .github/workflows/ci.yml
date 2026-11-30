@@ -27,7 +27,9 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # jsdom 30 在 Node 20 的 undici 上会报 webidl.markAsUncloneable,
+          # 统一用当前 LTS 22
+          node-version: 22
           cache: pnpm
 
       - name: Setup Rust

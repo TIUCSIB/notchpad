@@ -160,7 +160,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ### 环境要求
 
-- Node.js >= 20
+- Node.js >= 22（推荐当前 LTS）
 - pnpm >= 8
 - Rust（MSVC 工具链，Windows）
 

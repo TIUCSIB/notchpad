@@ -24,7 +24,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # 与 CI 保持一致,避免 jsdom/undici 在 Node 20 上的兼容问题
+          node-version: 22
           cache: pnpm
 
       - name: Setup Rust
