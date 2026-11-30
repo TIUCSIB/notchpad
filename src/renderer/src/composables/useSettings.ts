@@ -140,9 +140,14 @@ export function useSettings() {
   }
 
   async function loadSettings() {
-    const saved = await window.api.getSettings()
-    if (saved && Object.keys(saved).length) {
-      appSettings.value = { ...SETTINGS_DEFAULTS, ...saved }
+    try {
+      const saved = await window.api.getSettings()
+      if (saved && Object.keys(saved).length) {
+        appSettings.value = { ...SETTINGS_DEFAULTS, ...saved }
+      }
+    } catch (e) {
+      // bridge 已经弹了错误提示;这里保留默认设置让窗口仍能亮起来
+      console.error('[Notchpad] loadSettings failed:', e)
     }
   }
 

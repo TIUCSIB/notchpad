@@ -18,9 +18,17 @@ fn normalizes_trims_dedups_and_filters() {
 
 #[test]
 fn sorts_by_name() {
-  let raw = vec!["SimSun".to_string(), "Arial".to_string(), "KaiTi".to_string()];
+  let raw = vec![
+    "SimSun".to_string(),
+    "Arial".to_string(),
+    "KaiTi".to_string(),
+  ];
   assert_eq!(
     normalize_font_names(raw),
-    vec!["Arial".to_string(), "KaiTi".to_string(), "SimSun".to_string()]
+    vec![
+      "Arial".to_string(),
+      "KaiTi".to_string(),
+      "SimSun".to_string()
+    ]
   );
 }

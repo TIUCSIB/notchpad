@@ -3,6 +3,8 @@
  */
 
 import { MAX_PAGES } from '../composables/usePages'
+import { extractPageTitle } from './pageTitle'
+import { ensurePageHeading, markdownToHtml } from './markdown'
 
 /** 导入截断上限,由调用方按当前设置传入 */
 let importLimitProvider: () => number = () => MAX_PAGES
@@ -139,8 +141,13 @@ async function inlineAttachments(html: string): Promise<string> {
 
   const map = new Map<string, string>()
   for (const name of names) {
-    const dataUrl = await window.api.readAttachment(name)
-    if (dataUrl) map.set(name, dataUrl)
+    try {
+      const dataUrl = await window.api.readAttachment(name)
+      if (dataUrl) map.set(name, dataUrl)
+    } catch (e) {
+      // 单个附件读失败时保留原引用,不让整份导出失败
+      console.error('[Notchpad] readAttachment failed:', name, e)
+    }
   }
   return html.replace(ATTACHMENT_URL_RE, (whole, name: string) => map.get(name) ?? whole)
 }
@@ -156,10 +163,15 @@ async function extractInlineImages(html: string): Promise<string> {
   let out = html
   for (const m of matches) {
     const dataUrl = m[2]
-    const res = await window.api.saveAttachment(dataUrl)
-    if (res?.ok && (res.url || res.name)) {
-      // url 由后端按平台拼好;旧后端只回 name 时退回 notchpad:// 形式
-      out = out.split(dataUrl).join(res.url ?? `notchpad://attachments/${res.name}`)
+    try {
+      const res = await window.api.saveAttachment(dataUrl)
+      if (res?.ok && (res.url || res.name)) {
+        // url 由后端按平台拼好;旧后端只回 name 时退回 notchpad:// 形式
+        out = out.split(dataUrl).join(res.url ?? `notchpad://attachments/${res.name}`)
+      }
+    } catch (e) {
+      // 单张图落盘失败时保留内联 base64,至少不丢图
+      console.error('[Notchpad] extractInlineImages failed:', e)
     }
   }
   return out
@@ -167,20 +179,25 @@ async function extractInlineImages(html: string): Promise<string> {
 
 // 导出读的是数据库,先 flush 把防抖窗口内未落库的编辑写掉,再取页面列表
 export function exportAsJson(flush?: () => Promise<void>) {
-  return (flush ? flush() : Promise.resolve()).then(() =>
-    window.api.getPages().then(async (pages) => {
+  return (flush ? flush() : Promise.resolve())
+    .then(() => window.api.getPages())
+    .then(async (pages) => {
       const out: Record<string, unknown>[] = []
       for (const p of pages) {
         out.push({ ...p, content: await inlineAttachments(String(p.content ?? '')) })
       }
       downloadBlob(JSON.stringify(out, null, 2), 'application/json', timestampFilename('.json'))
     })
-  )
+    .catch((e) => {
+      // bridge 已经把具体错误弹给用户,这里只避免 unhandled rejection
+      console.error('[Notchpad] exportAsJson failed:', e)
+    })
 }
 
 export function exportAsMarkdown(flush?: () => Promise<void>) {
-  return (flush ? flush() : Promise.resolve()).then(() =>
-    window.api.getPages().then(async (pages) => {
+  return (flush ? flush() : Promise.resolve())
+    .then(() => window.api.getPages())
+    .then(async (pages) => {
       let md = '# Notchpad\n\n> Exported on ' + new Date().toLocaleDateString() + '\n\n---\n\n'
       for (let i = 0; i < pages.length; i++) {
         const page = pages[i]
@@ -191,7 +208,86 @@ export function exportAsMarkdown(flush?: () => Promise<void>) {
       }
       downloadBlob(md, 'text/markdown', timestampFilename('.md'))
     })
-  )
+    .catch((e) => {
+      console.error('[Notchpad] exportAsMarkdown failed:', e)
+    })
+}
+
+/** 导出当前页为 Markdown;返回 false 表示失败(bridge 已提示具体错误) */
+export function exportPageAsMarkdown(
+  flush: (() => Promise<void>) | undefined,
+  pageId: number
+): Promise<boolean> {
+  return (flush ? flush() : Promise.resolve())
+    .then(() => window.api.getPages())
+    .then(async (pages) => {
+      const page = pages.find((p) => p.id === pageId)
+      if (!page) throw new Error('页面不存在')
+      const title = (extractPageTitle(page.content) || '未命名').replace(/[\r\n]+/g, ' ')
+      const content = await inlineAttachments(String(page.content ?? ''))
+      let md = htmlToMarkdown(content)
+      if (!/^#\s+/m.test(md)) md = `# ${title}\n\n${md}`
+      downloadBlob(md, 'text/markdown', timestampFilename('.md'))
+      return true
+    })
+    .catch((e) => {
+      console.error('[Notchpad] exportPageAsMarkdown failed:', e)
+      return false
+    })
+}
+
+/**
+ * 导入一个或多个 .md / .txt 文件,每个文件一页。
+ * 文件名作为没有 h1 时的保底标题;受当前页数上限约束。
+ */
+export async function importMarkdownFiles(onDone: (imported: number, skipped: number) => void) {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.md,.markdown,.txt,text/markdown,text/plain'
+  input.multiple = true
+  input.onchange = async (e) => {
+    const files = Array.from((e.target as HTMLInputElement).files ?? [])
+    if (!files.length) return
+    let imported = 0
+    let skipped = 0
+    try {
+      const existing = await window.api.getPages()
+      let room = Math.max(0, Math.min(30, importLimitProvider()) - existing.length)
+      for (const file of files) {
+        if (room <= 0) {
+          skipped++
+          continue
+        }
+        let createdId: number | null = null
+        try {
+          const text = await file.text()
+          const title = file.name.replace(/\.[^.]+$/, '')
+          const html = ensurePageHeading(markdownToHtml(text), title)
+          const all = await window.api.addPage()
+          const last = all?.[all.length - 1]
+          if (!last) {
+            skipped++
+            continue
+          }
+          createdId = last.id
+          await window.api.updatePage(last.id, html)
+          imported++
+          room--
+        } catch (err) {
+          console.error('[Notchpad] importMarkdown failed:', file.name, err)
+          if (createdId != null) {
+            await window.api.deletePage(createdId).catch(() => {})
+          }
+          skipped++
+        }
+      }
+    } catch (err) {
+      console.error('[Notchpad] importMarkdownFiles failed:', err)
+      skipped = Math.max(skipped, files.length - imported)
+    }
+    onDone(imported, skipped)
+  }
+  input.click()
 }
 
 /**

@@ -165,3 +165,36 @@
   transform: rotate(-45deg);
   border-radius: 1px;
 }
+
+/* 表格操作弹层:两列小按钮,避免把浮层拉得过宽 */
+.table-popup {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  width: 188px;
+  padding: 4px;
+}
+
+.code-popup {
+  grid-template-columns: repeat(3, 1fr);
+  width: 250px;
+}
+
+.table-action {
+  padding: 6px 7px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  color: var(--text-primary, #e5e5e5);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.table-action:hover {
+  background: var(--hover-bg, #3a3a3a);
+}
+
+.table-action.danger {
+  color: var(--danger-text, #f87171);
+}

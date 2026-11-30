@@ -45,9 +45,10 @@ export function useSave(
         return
       }
       if (updated) {
-        // 直接改 ref 里的那个数组,页面列表会同步更新;
-        // updated.content 即该页新的已保存基线
-        list[idx] = updated
+        // 按 id 回写而不是按捕获时的 index:await 期间可能发生拖拽排序/换页,
+        // 用旧下标会把基线写到别的页上。updated.content 即该页新的已保存基线
+        const targetIdx = list.findIndex((p) => p.id === page.id)
+        if (targetIdx >= 0) list[targetIdx] = updated
       } else {
         // 后端写库失败(磁盘满/库损坏):显示失败态,红点提示内容未落库;
         // 下次编辑触发新的 scheduleSave 会自然重试

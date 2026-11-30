@@ -270,6 +270,16 @@
   white-space: nowrap;
 }
 
+/* 错误/数据库提示可能较长:允许换行,但不要撑出窗口 */
+.notice-toast {
+  max-width: calc(100% - 24px);
+}
+
+.notice-toast .undo-text {
+  white-space: normal;
+  line-height: 1.5;
+}
+
 .undo-btn {
   border: none;
   background: var(--accent);

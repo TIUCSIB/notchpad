@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import type { Editor } from '@tiptap/core'
+import { Code2, Table } from 'lucide-vue-next'
 import { Motion, AnimatePresence } from 'motion-v'
 import { useFontPopups } from '../composables/useFontPopups'
 
@@ -24,10 +25,13 @@ const emit = defineEmits<{
 }>()
 
 const visible = ref(false)
+// 光标在表格/代码块里时,即使没有选中文字也显示菜单(提供结构操作)
+const tableMode = ref(false)
+const codeMode = ref(false)
 const menuStyle = ref<Record<string, string>>({})
-// 色板比菜单宽得多:靠边时改对齐方向,菜单本身始终贴着选区
+// 色板/表格/语言弹层比菜单宽得多:靠边时改对齐方向,菜单本身始终贴着选区
 const popupAlign = ref<'left' | 'center' | 'right'>('center')
-const { colorPopup, highlightPopup, closeAll, toggle } = useFontPopups()
+const { colorPopup, highlightPopup, tablePopup, codePopup, closeAll, toggle } = useFontPopups()
 
 // 鼠标拖选过程中不弹菜单,松手后再显示,避免浮层挡住选区
 let selecting = false
@@ -53,7 +57,17 @@ function update() {
   const ed = props.editor
   if (!ed || ed.isDestroyed) return hide()
   const { from, to, empty } = ed.state.selection
-  if (empty || !ed.isFocused) return hide()
+  if (!ed.isFocused) return hide()
+  const inTable = ed.isActive('table')
+  const inCode = ed.isActive('codeBlock')
+  // 代码块只在空块(刚插入)或选中代码时弹菜单,避免正常打字时一直跟着光标
+  const emptyCodeBlock = inCode && ed.state.selection.$from.parent.textContent.length === 0
+  // 离开对应结构时收起弹层,避免下次进入自动弹出
+  if (!inTable) tablePopup.value = false
+  if (!inCode) codePopup.value = false
+  tableMode.value = inTable
+  codeMode.value = inCode
+  if (empty && !inTable && !emptyCodeBlock) return hide()
 
   const start = ed.view.coordsAtPos(from)
   const end = ed.view.coordsAtPos(to)
@@ -94,8 +108,82 @@ function toggleColor() {
 function toggleHighlight() {
   toggle(highlightPopup)
 }
+function toggleTable() {
+  toggle(tablePopup)
+}
+function toggleCode() {
+  toggle(codePopup)
+}
+
+const codeLanguages: Array<{ value: string | null; label: string }> = [
+  { value: null, label: '纯文本' },
+  { value: 'javascript', label: 'JS' },
+  { value: 'typescript', label: 'TS' },
+  { value: 'json', label: 'JSON' },
+  { value: 'xml', label: 'HTML' },
+  { value: 'css', label: 'CSS' },
+  { value: 'bash', label: 'Bash' },
+  { value: 'python', label: 'Python' },
+  { value: 'rust', label: 'Rust' },
+  { value: 'sql', label: 'SQL' },
+  { value: 'yaml', label: 'YAML' },
+  { value: 'markdown', label: 'MD' }
+]
+
+function setCodeLanguage(language: string | null) {
+  props.editor?.chain().focus().updateAttributes('codeBlock', { language }).run()
+  closeAll()
+}
+
 function setAndClose(fn: () => void) {
   fn()
+  closeAll()
+}
+
+type TableAction =
+  | 'addRowBefore'
+  | 'addRowAfter'
+  | 'addColumnBefore'
+  | 'addColumnAfter'
+  | 'deleteRow'
+  | 'deleteColumn'
+  | 'mergeCells'
+  | 'splitCell'
+  | 'deleteTable'
+
+function runTable(action: TableAction) {
+  const ed = props.editor
+  if (!ed) return
+  const chain = ed.chain().focus()
+  switch (action) {
+    case 'addRowBefore':
+      chain.addRowBefore().run()
+      break
+    case 'addRowAfter':
+      chain.addRowAfter().run()
+      break
+    case 'addColumnBefore':
+      chain.addColumnBefore().run()
+      break
+    case 'addColumnAfter':
+      chain.addColumnAfter().run()
+      break
+    case 'deleteRow':
+      chain.deleteRow().run()
+      break
+    case 'deleteColumn':
+      chain.deleteColumn().run()
+      break
+    case 'mergeCells':
+      chain.mergeCells().run()
+      break
+    case 'splitCell':
+      chain.splitCell().run()
+      break
+    case 'deleteTable':
+      chain.deleteTable().run()
+      break
+  }
   closeAll()
 }
 
@@ -217,6 +305,81 @@ onBeforeUnmount(() => {
                     :style="{ background: hc }"
                     @click="setAndClose(() => emit('setHighlight', hc))"
                   />
+                </Motion>
+              </AnimatePresence>
+            </div>
+          </div>
+        </div>
+
+        <template v-if="tableMode">
+          <div class="font-control-wrap">
+            <button v-jelly class="fmt-btn" title="表格操作" @click.stop="toggleTable">
+              <Table :size="14" :stroke-width="2.2" />
+            </button>
+            <div
+              class="popup-anchor"
+              :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+            >
+              <div class="popup-centerer">
+                <AnimatePresence>
+                  <Motion
+                    v-if="tablePopup"
+                    class="font-popup table-popup"
+                    :initial="{ opacity: 0, y: 8, scale: 0.95 }"
+                    :animate="{ opacity: 1, y: 0, scale: 1 }"
+                    :exit="{ opacity: 0, y: 8, scale: 0.95 }"
+                    :transition="{ type: 'spring', stiffness: 300, damping: 25, mass: 0.6 }"
+                    @click.stop
+                  >
+                    <button class="table-action" @click="runTable('addRowBefore')">上方加行</button>
+                    <button class="table-action" @click="runTable('addRowAfter')">下方加行</button>
+                    <button class="table-action" @click="runTable('addColumnBefore')">
+                      左侧加列
+                    </button>
+                    <button class="table-action" @click="runTable('addColumnAfter')">
+                      右侧加列
+                    </button>
+                    <button class="table-action" @click="runTable('deleteRow')">删除行</button>
+                    <button class="table-action" @click="runTable('deleteColumn')">删除列</button>
+                    <button class="table-action" @click="runTable('mergeCells')">合并单元格</button>
+                    <button class="table-action" @click="runTable('splitCell')">拆分单元格</button>
+                    <button class="table-action danger" @click="runTable('deleteTable')">
+                      删除表格
+                    </button>
+                  </Motion>
+                </AnimatePresence>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <div v-if="codeMode" class="font-control-wrap">
+          <button v-jelly class="fmt-btn" title="代码语言" @click.stop="toggleCode">
+            <Code2 :size="14" :stroke-width="2.2" />
+          </button>
+          <div
+            class="popup-anchor"
+            :class="{ left: popupAlign === 'left', right: popupAlign === 'right' }"
+          >
+            <div class="popup-centerer">
+              <AnimatePresence>
+                <Motion
+                  v-if="codePopup"
+                  class="font-popup table-popup code-popup"
+                  :initial="{ opacity: 0, y: 8, scale: 0.95 }"
+                  :animate="{ opacity: 1, y: 0, scale: 1 }"
+                  :exit="{ opacity: 0, y: 8, scale: 0.95 }"
+                  :transition="{ type: 'spring', stiffness: 300, damping: 25, mass: 0.6 }"
+                  @click.stop
+                >
+                  <button
+                    v-for="lang in codeLanguages"
+                    :key="lang.label"
+                    class="table-action"
+                    @click="setCodeLanguage(lang.value)"
+                  >
+                    {{ lang.label }}
+                  </button>
                 </Motion>
               </AnimatePresence>
             </div>

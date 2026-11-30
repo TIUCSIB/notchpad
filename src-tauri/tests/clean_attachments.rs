@@ -30,9 +30,18 @@ fn cleans_unreferenced_keeps_referenced_and_recent() {
 
   let deleted = clean_attachments_impl(&db_path);
   assert_eq!(deleted, 1, "只应删除 3333 孤儿文件");
-  assert!(dir.join("1111111111111111.jpg").exists(), "http:// 引用的应保留");
-  assert!(dir.join("2222222222222222.png").exists(), "notchpad:// 引用的应保留");
-  assert!(dir.join("4444444444444444.jpg").exists(), "10 分钟内新增的应豁免");
+  assert!(
+    dir.join("1111111111111111.jpg").exists(),
+    "http:// 引用的应保留"
+  );
+  assert!(
+    dir.join("2222222222222222.png").exists(),
+    "notchpad:// 引用的应保留"
+  );
+  assert!(
+    dir.join("4444444444444444.jpg").exists(),
+    "10 分钟内新增的应豁免"
+  );
   assert!(dir.join("notes.txt").exists(), "非附件命名的文件应保留");
   assert!(!dir.join("3333333333333333.jpg").exists(), "孤儿应被删除");
 }

@@ -5,12 +5,16 @@ export function useFontPopups() {
   const fontFamilyPopup = ref(false)
   const colorPopup = ref(false)
   const highlightPopup = ref(false)
+  const tablePopup = ref(false)
+  const codePopup = ref(false)
 
   function closeAll() {
     fontSizePopup.value = false
     fontFamilyPopup.value = false
     colorPopup.value = false
     highlightPopup.value = false
+    tablePopup.value = false
+    codePopup.value = false
   }
 
   function toggle(next: { value: boolean }) {
@@ -36,6 +40,8 @@ export function useFontPopups() {
     fontFamilyPopup,
     colorPopup,
     highlightPopup,
+    tablePopup,
+    codePopup,
     closeAll,
     toggle
   }

@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import {
   Monitor,
   Palette,
@@ -24,17 +24,27 @@ import {
   Focus
 } from 'lucide-vue-next'
 import { Motion, AnimatePresence } from 'motion-v'
-import { exportAsJson, exportAsMarkdown, importFromJson } from '../utils/dataConverter'
+import {
+  exportAsJson,
+  exportAsMarkdown,
+  exportPageAsMarkdown,
+  importFromJson,
+  importMarkdownFiles
+} from '../utils/dataConverter'
 import { SETTINGS_DEFAULTS } from '../composables/useSettings'
 import { extractPageTitle } from '../utils/pageTitle'
 import { THEME_PRESETS, type ThemeMode, type ThemePreset } from '../themes'
 import { check } from '@tauri-apps/plugin-updater'
 import { getVersion } from '@tauri-apps/api/app'
 import { relaunch } from '@tauri-apps/plugin-process'
-import type { DeletedPageSummary } from '../api/bridge'
+import type { BackupInfo, DeletedPageSummary } from '../api/bridge'
 import { FALLBACK_FONT_OPTIONS } from '../utils/fonts'
 
-const props = defineProps<{ visible: boolean; flushSave: () => Promise<void> }>()
+const props = defineProps<{
+  visible: boolean
+  flushSave: () => Promise<void>
+  currentPage?: { id: number } | null
+}>()
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updateSettings', settings: Record<string, string>): void
@@ -87,6 +97,13 @@ const WALLPAPER_MAX_EDGE = 2560
 const trashItems = ref<DeletedPageSummary[]>([])
 const restoringId = ref<number | null>(null)
 const trashOpen = ref(false)
+
+// 每日备份:列表 + 二次确认恢复(恢复只替换数据库,附件仍用当前目录)
+const backupItems = ref<BackupInfo[]>([])
+const backupsOpen = ref(false)
+const restoringBackup = ref('')
+const pendingRestore = ref('')
+let pendingRestoreTimer: ReturnType<typeof setTimeout> | null = null
 // 设置面板分区:外观 / 通用 / 数据 / 快捷键 / 彩蛋 / 关于
 type SettingsTab = 'appearance' | 'general' | 'data' | 'shortcuts' | 'easter' | 'about'
 const tabs: { key: SettingsTab; label: string }[] = [
@@ -152,16 +169,95 @@ function trashExcerpt(item: DeletedPageSummary): string {
 }
 
 async function refreshTrash() {
-  trashItems.value = await window.api.listDeletedPages()
+  try {
+    trashItems.value = await window.api.listDeletedPages()
+  } catch (e) {
+    console.error('[Notchpad] refreshTrash failed:', e)
+    trashItems.value = []
+  }
+}
+
+async function refreshBackups() {
+  try {
+    backupItems.value = await window.api.listBackups()
+  } catch (e) {
+    console.error('[Notchpad] refreshBackups failed:', e)
+    backupItems.value = []
+  }
+}
+
+function toggleBackups() {
+  backupsOpen.value = !backupsOpen.value
+  if (backupsOpen.value) void refreshBackups()
+}
+
+/** 第一次点只是选中,3 秒内再点一次才真正恢复 */
+function requestRestoreBackup(name: string) {
+  if (restoringBackup.value) return
+  if (pendingRestore.value !== name) {
+    pendingRestore.value = name
+    if (pendingRestoreTimer) clearTimeout(pendingRestoreTimer)
+    pendingRestoreTimer = setTimeout(() => {
+      pendingRestore.value = ''
+      pendingRestoreTimer = null
+    }, 3000)
+    return
+  }
+  if (pendingRestoreTimer) {
+    clearTimeout(pendingRestoreTimer)
+    pendingRestoreTimer = null
+  }
+  pendingRestore.value = ''
+  void restoreBackup(name)
+}
+
+async function restoreBackup(name: string) {
+  restoringBackup.value = name
+  try {
+    // 恢复会替换整个库,先把当前防抖窗口内的编辑落库
+    await props.flushSave()
+    await window.api.restoreBackup(name)
+    // 备份里的设置也一起回来了:重新读设置并通知外层重载页面
+    await loadSettings(true)
+    emit('updateSettings', { ...settings.value, _reload: '1' })
+    // wakeMode/autoStart 有后端/系统侧状态,恢复后补一次同步
+    try {
+      await window.api.setSetting('wakeMode', settings.value.wakeMode || 'hover')
+      await window.api.setSetting('autoStart', settings.value.autoStart || 'false')
+    } catch (e) {
+      console.error('[Notchpad] sync settings after restore failed:', e)
+    }
+    flashSaved('备份已恢复,页面已重载')
+    await refreshTrash()
+    await refreshAttachStats()
+  } catch (e) {
+    console.error('[Notchpad] restoreBackup failed:', e)
+    flashSaved('恢复失败:' + (e instanceof Error ? e.message : String(e)))
+  } finally {
+    restoringBackup.value = ''
+  }
+}
+
+async function openBackupDir() {
+  try {
+    await window.api.openBackupDir()
+  } catch (e) {
+    console.error('[Notchpad] openBackupDir failed:', e)
+  }
 }
 
 async function restoreFromTrash(id: number) {
   restoringId.value = id
   try {
+    // 恢复会触发 _reload,先把防抖窗口内的编辑落库,避免重载时丢掉
+    await props.flushSave()
     const ok = await window.api.restoreDeletedPage(id)
     flashSaved(ok ? '已恢复,页面列表已刷新' : '恢复失败')
     await refreshTrash()
     if (ok) emit('updateSettings', { ...settings.value, _reload: '1' })
+  } catch (e) {
+    console.error('[Notchpad] restoreFromTrash failed:', e)
+    flashSaved('恢复失败:' + (e instanceof Error ? e.message : String(e)))
   } finally {
     restoringId.value = null
   }
@@ -205,7 +301,12 @@ async function checkForUpdate() {
 
 async function applyUpdate() {
   if (!updatePending) return
-  await relaunch()
+  try {
+    await relaunch()
+  } catch (e) {
+    console.error('[Notchpad] relaunch failed:', e)
+    flashSaved('重启失败,请手动关闭后重新打开')
+  }
 }
 
 function formatFreed(bytes?: number): string {
@@ -222,8 +323,12 @@ function formatBytes(bytes: number): string {
 }
 
 async function refreshAttachStats() {
-  const res = await window.api.attachmentStats()
-  if (res?.ok) attachStats.value = { files: res.files ?? 0, bytes: res.bytes ?? 0 }
+  try {
+    const res = await window.api.attachmentStats()
+    if (res?.ok) attachStats.value = { files: res.files ?? 0, bytes: res.bytes ?? 0 }
+  } catch (e) {
+    console.error('[Notchpad] attachmentStats failed:', e)
+  }
 }
 
 /** 清理未被任何页面引用的附件文件(孤儿文件)。先 flush 保证引用最新 */
@@ -242,42 +347,61 @@ async function cleanOrphanAttachments() {
     } else {
       flashSaved('清理失败: ' + (res?.error || '未知错误'))
     }
+  } catch (e) {
+    console.error('[Notchpad] cleanAttachments failed:', e)
+    flashSaved('清理失败:' + (e instanceof Error ? e.message : String(e)))
   } finally {
     cleaningAttachments.value = false
   }
 }
 
-async function loadSettings() {
-  const saved = await window.api.getSettings()
-  if (saved && Object.keys(saved).length) {
+async function loadSettings(reset = false) {
+  try {
+    const saved = await window.api.getSettings()
     const filtered = Object.fromEntries(
-      Object.entries(saved).filter(([_, v]) => v !== '' && v != null)
+      Object.entries(saved || {}).filter(
+        ([key, value]) => key in SETTINGS_DEFAULTS && value !== '' && value != null
+      )
     )
-    settings.value = { ...settings.value, ...filtered }
+    settings.value = reset
+      ? { ...SETTINGS_DEFAULTS, ...filtered }
+      : { ...settings.value, ...filtered }
+  } catch (e) {
+    console.error('[Notchpad] settings loadSettings failed:', e)
   }
 }
 
 async function loadDbPath() {
-  dbPath.value = await window.api.getDbPath()
+  try {
+    dbPath.value = await window.api.getDbPath()
+  } catch (e) {
+    console.error('[Notchpad] loadDbPath failed:', e)
+  }
 }
 
 async function chooseDbDir() {
-  const dir = await window.api.chooseDbDir()
-  if (!dir) return
-  dbRelocating.value = true
-  dbRelocateMsg.value = ''
-  const result = await window.api.relocateDb(dir)
-  dbRelocating.value = false
-  if (result.ok) {
-    dbPath.value = result.path!
-    dbRelocateMsg.value = '迁移成功'
-    flashSaved()
-  } else {
-    dbRelocateMsg.value = '迁移失败: ' + (result.error || '未知错误')
-  }
-  setTimeout(() => {
+  try {
+    const dir = await window.api.chooseDbDir()
+    if (!dir) return
+    dbRelocating.value = true
     dbRelocateMsg.value = ''
-  }, 3000)
+    const result = await window.api.relocateDb(dir)
+    if (result.ok) {
+      dbPath.value = result.path!
+      dbRelocateMsg.value = '迁移成功'
+      flashSaved()
+    } else {
+      dbRelocateMsg.value = '迁移失败: ' + (result.error || '未知错误')
+    }
+  } catch (e) {
+    console.error('[Notchpad] relocateDb failed:', e)
+    dbRelocateMsg.value = '迁移失败:' + (e instanceof Error ? e.message : String(e))
+  } finally {
+    dbRelocating.value = false
+    setTimeout(() => {
+      dbRelocateMsg.value = ''
+    }, 3000)
+  }
 }
 
 /** 一次写多组设置:壁纸上传要同时落 URL 与亮度,避免多轮 emit */
@@ -383,7 +507,7 @@ async function removeWallpaper() {
 }
 
 /** 药丸显示来源开关(多选,存逗号分隔;全关 = off) */
-function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'custom') {
+function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'todo' | 'custom') {
   const cur = new Set((settings.value.pillSources ?? 'off').split(',').map((x) => x.trim()))
   cur.delete('off')
   if (cur.has(key)) cur.delete(key)
@@ -391,7 +515,7 @@ function togglePillSource(key: 'clock' | 'quote' | 'weather' | 'custom') {
   save('pillSources', cur.size ? Array.from(cur).join(',') : 'off')
 }
 
-function pillSourceActive(key: 'clock' | 'quote' | 'weather' | 'custom') {
+function pillSourceActive(key: 'clock' | 'quote' | 'weather' | 'todo' | 'custom') {
   return (settings.value.pillSources ?? '').includes(key)
 }
 
@@ -405,42 +529,82 @@ function flashSaved(text = '已保存') {
 }
 
 /** 导入 JSON 备份,完成后通知外层重载页面列表 */
-function handleImport() {
+async function handleImport() {
+  try {
+    // 导入会触发 _reload,先把当前页防抖窗口内的编辑落库
+    await props.flushSave()
+  } catch (e) {
+    console.error('[Notchpad] flush before import failed:', e)
+  }
   importFromJson((imported, skipped) => {
+    const maxPages = settings.value.maxPages || SETTINGS_DEFAULTS.maxPages
     const parts = [imported > 0 ? `已导入 ${imported} 页` : '没有可导入的内容']
-    if (skipped > 0) parts.push(`另有 ${skipped} 页超出 10 页上限被跳过`)
+    if (skipped > 0) parts.push(`另有 ${skipped} 页超出 ${maxPages} 页上限被跳过`)
     flashSaved(parts.join(','))
     emit('updateSettings', { ...settings.value, _reload: '1' })
   })
 }
 
-async function handleReset() {
-  await window.api.resetSettings()
-  settings.value = { ...SETTINGS_DEFAULTS }
-  emit('updateSettings', { ...settings.value })
-  flashSaved()
+/** 导入 .md/.txt,每个文件一页;完成后重载页面列表 */
+async function handleMarkdownImport() {
+  try {
+    await props.flushSave()
+  } catch (e) {
+    console.error('[Notchpad] flush before markdown import failed:', e)
+  }
+  importMarkdownFiles((imported, skipped) => {
+    const parts = [imported > 0 ? `已导入 ${imported} 页` : '没有可导入的内容']
+    if (skipped > 0) parts.push(`${skipped} 个文件因页数上限或解析失败被跳过`)
+    flashSaved(parts.join(','))
+    if (imported > 0) emit('updateSettings', { ...settings.value, _reload: '1' })
+  })
 }
 
+async function exportCurrentPage() {
+  const pageId = props.currentPage?.id
+  if (pageId == null) {
+    flashSaved('请先选择一个页面')
+    return
+  }
+  const ok = await exportPageAsMarkdown(props.flushSave, pageId)
+  flashSaved(ok ? '当前页已导出' : '导出失败')
+}
+
+async function handleReset() {
+  try {
+    await window.api.resetSettings()
+    settings.value = { ...SETTINGS_DEFAULTS }
+    emit('updateSettings', { ...settings.value })
+    flashSaved()
+  } catch (e) {
+    console.error('[Notchpad] resetSettings failed:', e)
+    flashSaved('重置失败:' + (e instanceof Error ? e.message : String(e)))
+  }
+}
+
+// 设置面板常驻挂载,但字体枚举/附件扫描/回收站读取都不该在启动时做。
+// 首次打开才加载重数据,之后每次打开刷新回收站与附件统计。
+let initialized = false
 watch(
   () => props.visible,
-  (v) => {
-    if (v) refreshTrash()
+  async (visible) => {
+    if (!visible) return
+    if (!initialized) {
+      initialized = true
+      getVersion()
+        .then((v) => (currentVersion.value = v))
+        .catch(() => {})
+      await Promise.all([loadSettings(), loadFonts(), loadDbPath()])
+    }
+    refreshTrash()
+    refreshAttachStats()
+    if (backupsOpen.value) refreshBackups()
   }
 )
 
-onMounted(() => {
-  loadSettings()
-  loadFonts()
-  loadDbPath()
-  refreshAttachStats()
-  refreshTrash()
-  getVersion()
-    .then((v) => (currentVersion.value = v))
-    .catch(() => {})
-})
-
 onBeforeUnmount(() => {
   if (savedTimer) clearTimeout(savedTimer)
+  if (pendingRestoreTimer) clearTimeout(pendingRestoreTimer)
 })
 </script>
 
@@ -833,6 +997,7 @@ onBeforeUnmount(() => {
                         { key: 'clock', label: '时钟' },
                         { key: 'quote', label: '一言' },
                         { key: 'weather', label: '天气' },
+                        { key: 'todo', label: '待办' },
                         { key: 'custom', label: '自定义' }
                       ]"
                       :key="src.key"
@@ -1029,6 +1194,9 @@ onBeforeUnmount(() => {
                     <button class="action-btn" @click="exportAsMarkdown(flushSave)">
                       Markdown
                     </button>
+                    <button class="action-btn" :disabled="!currentPage" @click="exportCurrentPage">
+                      当前页
+                    </button>
                   </div>
                 </div>
 
@@ -1037,7 +1205,10 @@ onBeforeUnmount(() => {
                     <Upload :size="15" :stroke-width="2.5" />
                     <span>导入数据</span>
                   </div>
-                  <button class="action-btn" @click="handleImport">导入</button>
+                  <div class="setting-control">
+                    <button class="action-btn" @click="handleImport">JSON</button>
+                    <button class="action-btn" @click="handleMarkdownImport">Markdown</button>
+                  </div>
                 </div>
 
                 <div class="setting-divider" />
@@ -1061,6 +1232,47 @@ onBeforeUnmount(() => {
                       @click="cleanOrphanAttachments"
                     >
                       {{ cleaningAttachments ? '清理中...' : '清理未引用附件' }}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-divider" />
+
+                <div class="setting-row">
+                  <div class="setting-label">
+                    <Download :size="15" :stroke-width="2.5" />
+                    <span>每日备份</span>
+                  </div>
+                  <div class="setting-control">
+                    <button class="action-btn" @click="toggleBackups">
+                      {{ backupsOpen ? '收起' : '查看' }}
+                    </button>
+                    <button class="action-btn" @click="openBackupDir">打开目录</button>
+                  </div>
+                </div>
+                <div v-if="backupsOpen" class="trash-list">
+                  <div v-if="!backupItems.length" class="trash-empty">
+                    暂无备份(每天首次启动自动生成)
+                  </div>
+                  <div v-for="item in backupItems" :key="item.name" class="trash-item">
+                    <div class="trash-item-text">
+                      <span class="trash-item-title">{{ item.name }}</span>
+                      <span class="trash-item-meta">
+                        {{ formatBytes(item.bytes) }} · 仅数据库,图片使用当前附件目录
+                      </span>
+                    </div>
+                    <button
+                      class="action-btn"
+                      :disabled="!!restoringBackup"
+                      @click="requestRestoreBackup(item.name)"
+                    >
+                      {{
+                        restoringBackup === item.name
+                          ? '恢复中…'
+                          : pendingRestore === item.name
+                            ? '确认恢复?'
+                            : '恢复'
+                      }}
                     </button>
                   </div>
                 </div>
@@ -1143,6 +1355,9 @@ onBeforeUnmount(() => {
                     <div class="shortcut-row"><kbd>Ctrl+Y</kbd> <span>重做</span></div>
                     <div class="shortcut-row"><kbd>Ctrl+W</kbd> <span>最小化</span></div>
                     <div class="shortcut-row"><kbd>Ctrl+Alt+Z</kbd> <span>打开窗口</span></div>
+                    <div class="shortcut-row">
+                      <kbd>Ctrl+Alt+N</kbd> <span>快速记录到收集箱</span>
+                    </div>
                     <div class="shortcut-row"><kbd>Ctrl+Shift+M</kbd> <span>切换显示器</span></div>
                     <div class="shortcut-row"><kbd>Ctrl+Tab</kbd> <span>下一页</span></div>
                     <div class="shortcut-row"><kbd>Ctrl+Shift+Tab</kbd> <span>上一页</span></div>

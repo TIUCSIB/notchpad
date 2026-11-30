@@ -61,7 +61,7 @@ export function usePillFeeds(
 ) {
   /** 当前一言:初始为本地每日一句,在线拉取成功后替换 */
   const quoteText = ref(dailyLocalQuote())
-  /** 当前天气文案(如 "🌧️23° 阵雨");无 key/失败/未配置时为 '' */
+  /** 当前天气文案(如 "21° 阴");无 key/失败/未配置时为 '' */
   const weatherText = ref('')
 
   const quoteTimer: Ref<ReturnType<typeof setInterval> | null> = ref(null)
@@ -69,36 +69,11 @@ export function usePillFeeds(
 
   async function fetchQuote() {
     try {
-      const cats = (settingsRef.value.quoteCategories ?? '')
-        .split(',')
-        .map((c) => c.trim())
-        .filter(Boolean)
-        .map((c) => `&c=${encodeURIComponent(c)}`)
-        .join('')
-      const res = await fetch(`https://v1.hitokoto.cn/?max_length=18${cats}`)
-      if (!res.ok) throw new Error(String(res.status))
-      const j = await res.json()
-      if (j?.hitokoto) quoteText.value = j.hitokoto
+      // 请求已挪到 Rust 侧:不受 CORS/CSP 限制,失败也不会弹全局错误
+      const text = await window.api.fetchQuote(settingsRef.value.quoteCategories ?? '')
+      if (text) quoteText.value = text
     } catch {
       // 网络失败:保留当前一言(初始即本地语录),不打扰用户
-    }
-  }
-
-  /** 和风 API Host:新账号使用控制台分配的专属 Host,公共域名对新 Key 无效 */
-  function weatherHost(): string {
-    const custom = (settingsRef.value.weatherApiHost ?? '').trim().replace(/^https?:\/\//, '')
-    return custom || 'devapi.qweather.com'
-  }
-
-  async function resolveCityId(name: string, key: string): Promise<string | null> {
-    try {
-      const res = await fetch(
-        `https://${weatherHost()}/geo/v2/city/lookup?location=${encodeURIComponent(name)}&key=${key}`
-      )
-      const j = await res.json()
-      return j?.location?.[0]?.id ?? null
-    } catch {
-      return null
     }
   }
 
@@ -107,18 +82,17 @@ export function usePillFeeds(
     const city = (settingsRef.value.weatherCity ?? '').trim()
     if (!key || !city) return
     try {
-      const locId = await resolveCityId(city, key)
-      if (!locId) return
-      const res = await fetch(
-        `https://${weatherHost()}/v7/weather/now?location=${locId}&key=${key}`
-      )
-      const j = await res.json()
-      if (j?.now?.temp != null && j?.now?.text) {
-        // now.text 本身就是完整天气名(阴/小雨/雷阵雨…),无需再前缀单字
-        weatherText.value = `${j.now.temp}° ${j.now.text}`
-      }
+      const text = await window.api.fetchWeather(key, settingsRef.value.weatherApiHost ?? '', city)
+      if (text) weatherText.value = text
     } catch {
       // 失败保持上一条或空
+    }
+  }
+
+  function clearTimer(slot: Ref<ReturnType<typeof setInterval> | null>) {
+    if (slot.value) {
+      clearInterval(slot.value)
+      slot.value = null
     }
   }
 
@@ -127,27 +101,33 @@ export function usePillFeeds(
     intervalKey: string,
     fn: () => void
   ) {
-    if (slot.value) {
-      clearInterval(slot.value)
-      slot.value = null
-    }
+    clearTimer(slot)
     // collapse / never(仅启动一次)不设定时器;立即型由各自的 watch 触发
     const ms = INTERVAL_MS[intervalKey]
     if (ms) slot.value = setInterval(fn, ms)
   }
 
   /** 药丸来源开关未勾选时不联网拉取:一言/天气都有独立的 Key/配额,不该白烧 */
-  function quoteEnabled(): boolean {
+  function sourceEnabled(source: 'quote' | 'weather'): boolean {
     const raw = settingsRef.value.pillSources ?? 'off'
-    return raw.split(',').map((s) => s.trim()).includes('quote')
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .includes(source)
+  }
+
+  function quoteEnabled(): boolean {
+    return sourceEnabled('quote')
   }
 
   function weatherEnabled(): boolean {
-    const raw = settingsRef.value.pillSources ?? 'off'
-    return raw.split(',').map((s) => s.trim()).includes('weather')
+    return sourceEnabled('weather')
   }
 
   function scheduleQuote() {
+    // 先无条件清掉旧定时器:关闭来源/切到本地/切到"每次收起"时
+    // 旧 interval 如果留着,会绕开设置继续联网
+    clearTimer(quoteTimer)
     if (!quoteEnabled()) return
     if ((settingsRef.value.quoteSource ?? 'online') !== 'online') return
     const interval = settingsRef.value.quoteInterval ?? '30min'
@@ -160,6 +140,7 @@ export function usePillFeeds(
   }
 
   function scheduleWeather() {
+    clearTimer(weatherTimer)
     if (!weatherEnabled()) return
     const interval = settingsRef.value.weatherInterval ?? 'hour'
     if (interval === 'never') return
@@ -185,6 +166,7 @@ export function usePillFeeds(
     () => [
       settingsRef.value.pillSources,
       settingsRef.value.weatherApiKey,
+      settingsRef.value.weatherApiHost,
       settingsRef.value.weatherCity,
       settingsRef.value.weatherInterval
     ],

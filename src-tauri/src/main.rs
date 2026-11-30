@@ -2,12 +2,14 @@
 
 mod attachments;
 mod db;
+mod feeds;
 mod fonts;
 mod notch;
 
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
+use tauri_plugin_global_shortcut::{Code, Modifiers, ShortcutState};
 
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
   let show = MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
@@ -22,7 +24,8 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     .show_menu_on_left_click(false)
     .on_menu_event(|app, event| match event.id().as_ref() {
       "show" => notch::show_in_notch(app),
-      "quit" => app.exit(0),
+      // 先让渲染层 flush 自动保存,3 秒无响应再强制退出
+      "quit" => notch::request_quit(app),
       _ => {}
     })
     .on_tray_icon_event(|tray, event| {
@@ -50,9 +53,13 @@ fn main() {
     .plugin(tauri_plugin_process::init())
     .plugin(
       tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
-          if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
-            notch::activate_by_shortcut(app);
+        .with_handler(|app, shortcut, event| {
+          if event.state() == ShortcutState::Pressed {
+            if shortcut.matches(Modifiers::CONTROL | Modifiers::ALT, Code::KeyN) {
+              notch::activate_quick_capture(app);
+            } else {
+              notch::activate_by_shortcut(app);
+            }
           }
         })
         .build(),
@@ -67,14 +74,16 @@ fn main() {
       if let Some(window) = app.get_webview_window("main") {
         let saved = {
           let guard = state.db.lock().unwrap();
-          guard.as_ref().and_then(|conn| db::get_setting(conn, "displayName"))
+          guard
+            .as_ref()
+            .and_then(|conn| db::get_setting(conn, "displayName"))
         };
         let monitors = window.available_monitors().unwrap_or_default();
         let primary = window.primary_monitor().ok().flatten();
         let target = monitors
           .iter()
           .find(|m| m.name().map(|s| s.as_str()) == saved.as_deref())
-          .or_else(|| primary.as_ref())
+          .or(primary.as_ref())
           .or_else(|| monitors.first());
         if let Some(monitor) = target {
           notch::position_top_center(&window, monitor);
@@ -98,6 +107,9 @@ fn main() {
       use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
       if let Err(e) = app.global_shortcut().register("ctrl+alt+z") {
         eprintln!("[Notchpad] 全局快捷键注册失败(可能被占用): {e}");
+      }
+      if let Err(e) = app.global_shortcut().register("ctrl+alt+n") {
+        eprintln!("[Notchpad] 快速记录快捷键注册失败(可能被占用): {e}");
       }
 
       notch::spawn_polling(app.handle().clone());
@@ -134,6 +146,7 @@ fn main() {
     .invoke_handler(tauri::generate_handler![
       db::get_pages,
       db::add_page,
+      db::append_to_inbox,
       db::delete_page,
       db::restore_deleted_page,
       db::list_deleted_pages,
@@ -147,8 +160,14 @@ fn main() {
       db::reset_settings,
       db::get_db_path,
       db::is_db_fallback,
+      db::get_db_notice,
+      db::list_backups,
+      db::restore_backup,
+      db::open_backup_dir,
       db::choose_db_dir,
       db::relocate_db,
+      feeds::fetch_quote,
+      feeds::fetch_weather,
       fonts::list_fonts,
       attachments::save_attachment,
       attachments::read_attachment,
@@ -161,6 +180,7 @@ fn main() {
       notch::renderer_ready,
       notch::switch_display,
       notch::close_window,
+      notch::quit_app,
       notch::open_external
     ])
     .on_window_event(|window, event| {

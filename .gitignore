@@ -10,6 +10,9 @@ out
 .env.*
 .git_old
 
+# 本地 AI 规划/会话产物,不属于项目源码
+.zcode/
+
 # Tauri / Rust
 src-tauri/target/
 src-tauri/gen/

@@ -222,6 +222,71 @@ body,
   line-height: 1.6;
 }
 
+/* highlight.js 常用 token:深色/浅色主题共用一套中等亮度色 */
+.editor-content pre code .hljs-comment,
+.editor-content pre code .hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+.editor-content pre code .hljs-keyword,
+.editor-content pre code .hljs-selector-tag,
+.editor-content pre code .hljs-literal {
+  color: #c084fc;
+}
+.editor-content pre code .hljs-string,
+.editor-content pre code .hljs-attr,
+.editor-content pre code .hljs-template-tag {
+  color: #4ade80;
+}
+.editor-content pre code .hljs-number,
+.editor-content pre code .hljs-symbol {
+  color: #fbbf24;
+}
+.editor-content pre code .hljs-title,
+.editor-content pre code .hljs-section,
+.editor-content pre code .hljs-name {
+  color: #60a5fa;
+}
+.editor-content pre code .hljs-built_in,
+.editor-content pre code .hljs-type {
+  color: #f472b6;
+}
+.editor-content pre code .hljs-meta {
+  color: #94a3b8;
+}
+
+/* --- Table --- */
+.editor-content table {
+  width: 100%;
+  margin: 10px 0;
+  border-collapse: collapse;
+  table-layout: fixed;
+  overflow: hidden;
+}
+.editor-content th,
+.editor-content td {
+  position: relative;
+  min-width: 40px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-strong, #444);
+  vertical-align: top;
+}
+.editor-content th {
+  background: var(--hover-bg, #3a3a3a);
+  font-weight: 600;
+}
+.editor-content th p,
+.editor-content td p {
+  margin: 0;
+}
+.editor-content .selectedCell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--accent-dim, rgba(74, 222, 128, 0.1));
+  pointer-events: none;
+}
+
 /* --- Blockquote --- */
 .editor-content blockquote {
   margin: 8px 0;

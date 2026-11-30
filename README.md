@@ -43,7 +43,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ## 它长什么样
 
-应用启动后自动收起为屏幕顶部中央的小药丸（顶部齐平、底部圆润），悬浮或点击即可展开完整编辑区，收起时带弹性弹簧动画。收起状态下药丸还能轮播时钟、一言、天气或自定义文字——不打开也能瞥一眼有用信息。
+应用启动后自动收起为屏幕顶部中央的小药丸（顶部齐平、底部圆润），悬浮或点击即可展开完整编辑区，收起时带弹性弹簧动画。收起状态下药丸还能轮播时钟、一言、天气、待办或自定义文字——不打开也能瞥一眼有用信息。
 
 ![药丸轮播](.github/pill-diagram.svg)
 
@@ -54,7 +54,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 ### 交互
 
 - **两种唤醒**：悬浮经过药丸自动展开；点击唤醒则在点击时展开，带 Jelly 弹跳动效。可在设置中切换。
-- **全局快捷键**：`Ctrl+Alt+Z` 随时呼出窗口并展开。
+- **全局快捷键**：`Ctrl+Alt+Z` 随时呼出窗口并展开；`Ctrl+Alt+N` 弹出快速记录框，内容自动追加到「收集箱」页。
 - **多显示器**：窗口可在多个显示器间切换，选择自动持久化。
 - **单实例与托盘**：二次启动唤起已有窗口；关闭后驻留系统托盘，双击恢复。
 
@@ -65,18 +65,18 @@ Tauri 2 + Rust + Vue 3 + TipTap
 | 能力 | 说明 |
 | --- | --- |
 | 文本格式 | 加粗、斜体、删除线、行内代码 |
-| 结构化 | 引用块、有序/无序列表、任务列表 |
+| 结构化 | 引用块、有序/无序列表、任务列表、3×3 表格 |
 | 链接 | 插入链接，左键/右键直接在系统浏览器打开 |
 | 图片 | 截图直接粘贴，自动压缩（最长边 1920px，JPEG 质量 0.8） |
 | 字体 | 字体族、字号 12–32px、颜色、高亮 |
-| 斜杠菜单 | 输入 `/` 唤出块菜单，支持中英文/拼音关键词筛选，↑↓ 选择、回车插入、Esc 关闭，代码块内不触发 |
-| 其他 | 分割线、实时字数统计 |
+| 斜杠菜单 | 输入 `/` 唤出块菜单，11 类块，支持中英文/拼音关键词筛选，↑↓ 选择、回车插入、Esc 关闭，代码块内不触发 |
+| 其他 | 代码块（语法高亮）、分割线、实时字数统计 |
 
-选中文字后底部会浮出格式菜单，字号/字体/字色/底色就近可取，不必把手移到底栏。
+选中文字后会就近浮出字色/底色菜单；字体族与字号在设置里作为全局默认值。
 
 ### 组织
 
-- **多页面**：默认上限 10 页，可在 3–30 之间调整；顶部胶囊标签切换，拖拽排序、双击改名、悬浮显示标题。
+- **多页面**：默认上限 10 页，可选 3/5/10/15/20/30 页；顶部胶囊标签切换，拖拽排序、置顶，悬浮显示标题。标签名自动取正文第一个一级标题。
 - **置顶**：页面可置顶/取消置顶。
 - **跨页搜索**：`Ctrl+F` 唤起搜索面板，按标题/正文匹配所有页面。
 - **回收站**：删除的页面保留 24 小时，错过 5 秒撤销也能一键恢复。
@@ -98,7 +98,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 - **本地存储**：SQLite（rusqlite 原生绑定）即时落盘，默认在 `%APPDATA%/notchpad/memo.db`。
 - **附件**：粘贴的图片以文件形式存放在数据库旁的 `attachments/`，不拖累数据库体积；设置里可**清理未引用附件**。
 - **自定义位置**：可把数据库连同图片迁移到其他目录，路径不可达时自动回落并提示。
-- **导入导出**：JSON 完整备份导入/导出，Markdown 导出。
+- **导入导出**：JSON 完整备份导入/导出；Markdown 可导入 `.md/.txt`（每个文件一页，支持 GFM 任务列表与 HTTPS 远程图片），也可导出全部页面或当前页。
 - **自动保存**：编辑后自动保存，底部显示"保存中/已保存"状态，也可用 `Ctrl+S` 手动保存。
 
 ### 系统整合
@@ -110,16 +110,17 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ## 药丸信息源
 
-收起状态下，药丸在四个信息源之间轮播，展开后自动让位给编辑器：
+收起状态下，药丸在五个信息源之间轮播，展开后自动让位给编辑器：
 
 | 来源 | 内容 | 说明 |
 | --- | --- | --- |
 | 时钟 | `10/15 二 09:21` | 月日 + 星期单字 + 时间 |
 | 一言 | 每次一句 | [hitokoto](https://hitokoto.cn/) 在线 API，可按分类筛选；离线自动兜底为本地语录 |
 | 天气 | `21° 阴` | [和风天气](https://dev.qweather.com/)，填入开发者 Key 与城市名即可，支持自定义 API Host |
+| 待办 | `3 待办` | 自动汇总所有页面任务列表里未勾选的项目，没有待办时自动跳过 |
 | 自定义 | 任意文字 | 设置里自己填 |
 
-一言更新频率可调（5 分钟 ~ 每天 / 每次收起时），天气可调（30 分钟 ~ 每天）；两者仅在药丸来源里启用时才联网拉取，失败静默回落，不影响其他轮播项。
+一言更新频率可调（5 分钟 ~ 每天 / 每次收起时），天气可调（30 分钟 ~ 每天）；两者仅在药丸来源里启用时才联网拉取，失败静默回落，不影响其他轮播项。网络请求由 Rust 侧发起（8 秒超时、城市 ID 缓存），不受 WebView CORS/CSP 限制。
 
 ---
 
@@ -133,6 +134,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 | `Ctrl+F` | 跨页搜索 | `Ctrl+Shift+M` | 切换显示器 |
 | `Ctrl+Tab` | 下一页 | `Ctrl+Shift+Tab` | 上一页 |
 | `Ctrl+1~9` | 跳转页面 | `Ctrl+Alt+Z` | 全局呼出窗口 |
+| `Ctrl+Alt+N` | 快速记录到收集箱 | | |
 
 ---
 
@@ -158,7 +160,7 @@ Tauri 2 + Rust + Vue 3 + TipTap
 
 ### 环境要求
 
-- Node.js >= 18
+- Node.js >= 20
 - pnpm >= 8
 - Rust（MSVC 工具链，Windows）
 
@@ -215,11 +217,12 @@ src/renderer/                     # 前端（通过 window.api 桥接 Rust）
     ├── themes.ts                 # 四套主题风格包与 CSS 变量生成
     ├── App.css / editor.css      # 面板与编辑器样式
     ├── components/               # TopToolbar / BottomBar / SelectionMenu / SearchPanel /
-    │                             # Settings / SlashMenu / LinkDialog
+    │                             # Settings / SlashMenu / LinkDialog / QuickCapture
     ├── composables/              # useNotch / usePages / useSave / useSettings / usePillContent /
-    │                             # usePillFeeds / useEditorSetup / useDragReorder / useFontPopups
+    │                             # usePillFeeds / useEditorSetup / useDragReorder / useFontPopups /
+    │                             # useApiErrors
     ├── extensions/               # fontSize.ts（字号 Mark）/ slashMenu.ts（斜杠菜单扩展）
-    ├── utils/                    # dataConverter / pageTitle / wallpaper / fonts
+    ├── utils/                    # dataConverter / pageTitle / wallpaper / fonts / todo
     ├── directives/jelly.ts       # Jelly 弹跳动画指令
     └── __tests__/                # Vitest 单元测试
 

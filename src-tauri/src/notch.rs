@@ -63,8 +63,14 @@ impl Notch {
   }
 
   pub fn set_wake_mode(&self, mode: &str) {
-    *self.wake_mode.lock().unwrap() = mode.to_string();
+    *self.wake_mode.lock().unwrap_or_else(|p| p.into_inner()) = mode.to_string();
     self.pill_hovering.store(false, Ordering::Relaxed);
+  }
+}
+
+impl Default for Notch {
+  fn default() -> Self {
+    Self::new()
   }
 }
 
@@ -131,6 +137,41 @@ pub fn show_in_notch(app: &tauri::AppHandle) {
   begin_notch(app);
 }
 
+/// 退出必须等渲染层 flush 自动保存,否则托盘"退出"会丢掉最后 600ms 的编辑。
+/// 主进程只发事件,渲染层落库后调用 quit_app;3 秒无响应则兜底退出。
+static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_quit(app: &tauri::AppHandle) {
+  if QUIT_REQUESTED.swap(true, Ordering::SeqCst) {
+    return;
+  }
+  let _ = app.emit("quit-requested", ());
+  let handle = app.clone();
+  std::thread::spawn(move || {
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    handle.exit(0);
+  });
+}
+
+/// 全局快捷键 Ctrl+Alt+N:展开窗口并通知渲染层弹出快速记录框。
+/// payload 记录呼出前是否是药丸态,保存/取消后据此决定要不要收回。
+pub fn activate_quick_capture(app: &tauri::AppHandle) {
+  let state = app.state::<crate::db::App>();
+  let was_notched = state.notch.is_notched();
+  if let Some(window) = main_window(app) {
+    if !window.is_visible().unwrap_or(false) {
+      let _ = window.show();
+    }
+    let _ = window.set_focus();
+  }
+  end_notch(app);
+  state
+    .notch
+    .pause_until_ms
+    .store(now_ms() + SHORTCUT_PAUSE_MS, Ordering::Relaxed);
+  let _ = app.emit("quick-capture", was_notched);
+}
+
 /// 全局快捷键 Ctrl+Alt+Z:呼出窗口、展开、短暂抑制自动收回
 pub fn activate_by_shortcut(app: &tauri::AppHandle) {
   if let Some(window) = main_window(app) {
@@ -151,7 +192,9 @@ pub fn activate_by_shortcut(app: &tauri::AppHandle) {
 
 /// 单次轮询(与 Electron 版 pollOnce 逻辑一致)
 fn poll_once(app: &tauri::AppHandle) {
-  let Some(window) = main_window(app) else { return };
+  let Some(window) = main_window(app) else {
+    return;
+  };
   if !window.is_visible().unwrap_or(false) {
     return;
   }
@@ -170,8 +213,12 @@ fn poll_once(app: &tauri::AppHandle) {
   }
 
   let (cx, cy) = cursor_pos();
-  let Ok(pos) = window.outer_position() else { return };
-  let Ok(size) = window.outer_size() else { return };
+  let Ok(pos) = window.outer_position() else {
+    return;
+  };
+  let Ok(size) = window.outer_size() else {
+    return;
+  };
   let scale = window.scale_factor().unwrap_or(1.0);
 
   if notch.is_notched() {
@@ -181,7 +228,11 @@ fn poll_once(app: &tauri::AppHandle) {
     let top = pos.y;
     let on_pill = cx >= left && cx <= left + pw && cy >= top && cy <= top + ph;
 
-    let mode = notch.wake_mode.lock().unwrap().clone();
+    let mode = notch
+      .wake_mode
+      .lock()
+      .unwrap_or_else(|p| p.into_inner())
+      .clone();
     if mode == "click" {
       if on_pill && !notch.pill_hovering.load(Ordering::Relaxed) {
         notch.pill_hovering.store(true, Ordering::Relaxed);
@@ -224,9 +275,7 @@ pub fn spawn_polling(app: tauri::AppHandle) {
       if last_backup_check.elapsed() >= std::time::Duration::from_secs(600) {
         last_backup_check = std::time::Instant::now();
         if let Some(state) = app.try_state::<crate::db::App>() {
-          if let Some(path) = state.db_path.lock().ok().and_then(|g| g.clone()) {
-            crate::db::daily_backup(&path);
-          }
+          crate::db::daily_backup_now(&state);
         }
       }
       poll_once(&app);
@@ -244,20 +293,30 @@ pub fn spawn_polling(app: tauri::AppHandle) {
 pub fn position_top_center(window: &tauri::WebviewWindow, monitor: &tauri::Monitor) {
   let mp = monitor.position();
   let ms = monitor.size();
-  let Ok(size) = window.outer_size() else { return };
+  let Ok(size) = window.outer_size() else {
+    return;
+  };
   let x = mp.x + (ms.width as i32 - size.width as i32) / 2;
   let _ = window.set_position(tauri::PhysicalPosition::new(x, mp.y));
 }
 
 #[tauri::command(async)]
 pub fn switch_display(app: tauri::AppHandle) {
-  let Some(window) = main_window(&app) else { return };
-  let Ok(monitors) = window.available_monitors() else { return };
+  let Some(window) = main_window(&app) else {
+    return;
+  };
+  let Ok(monitors) = window.available_monitors() else {
+    return;
+  };
   if monitors.len() <= 1 {
     return;
   }
-  let Ok(pos) = window.outer_position() else { return };
-  let Ok(size) = window.outer_size() else { return };
+  let Ok(pos) = window.outer_position() else {
+    return;
+  };
+  let Ok(size) = window.outer_size() else {
+    return;
+  };
   let cx = pos.x + size.width as i32 / 2;
   let cy = pos.y + size.height as i32 / 2;
   let current = monitors
@@ -275,7 +334,7 @@ pub fn switch_display(app: tauri::AppHandle) {
   let guard = crate::db::lock_db(&state);
   if let Some(conn) = guard.as_ref() {
     let name = next.name().map(|s| s.to_string()).unwrap_or_default();
-    crate::db::set_setting_kv(conn, "displayName", &name);
+    let _ = crate::db::set_setting_kv(conn, "displayName", &name);
   }
 }
 
@@ -284,6 +343,12 @@ pub fn close_window(app: tauri::AppHandle) {
   if let Some(window) = main_window(&app) {
     let _ = window.hide();
   }
+}
+
+/// 渲染层完成 flush 后的真正退出
+#[tauri::command]
+pub fn quit_app(app: tauri::AppHandle) {
+  app.exit(0);
 }
 
 #[tauri::command]

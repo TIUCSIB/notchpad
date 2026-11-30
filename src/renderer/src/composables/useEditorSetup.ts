@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { useEditor } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -9,6 +10,20 @@ import { TextStyle } from '@tiptap/extension-text-style'
 import { Color } from '@tiptap/extension-color'
 import { Highlight } from '@tiptap/extension-highlight'
 import { FontFamily } from '@tiptap/extension-font-family'
+import { TableKit } from '@tiptap/extension-table'
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
+import { createLowlight } from 'lowlight'
+import bash from 'highlight.js/lib/languages/bash'
+import css from 'highlight.js/lib/languages/css'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import markdown from 'highlight.js/lib/languages/markdown'
+import python from 'highlight.js/lib/languages/python'
+import rust from 'highlight.js/lib/languages/rust'
+import sql from 'highlight.js/lib/languages/sql'
+import typescript from 'highlight.js/lib/languages/typescript'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
 import {
   Minus,
   Bold,
@@ -23,7 +38,9 @@ import {
   Type,
   Heading1,
   Heading2,
-  Heading3
+  Heading3,
+  Table,
+  SquareCode
 } from 'lucide-vue-next'
 import { FontSize } from '../extensions/fontSize'
 import { SlashMenu } from '../extensions/slashMenu'
@@ -33,6 +50,20 @@ import type { FormatBtn } from '../../types'
 
 const IMAGE_MAX_WIDTH = 1920
 const IMAGE_QUALITY = 0.8
+// 只注册笔记里常见的语言,避免把 highlight.js 全量语言打进包里
+const lowlight = createLowlight({
+  bash,
+  css,
+  javascript,
+  json,
+  markdown,
+  python,
+  rust,
+  sql,
+  typescript,
+  xml,
+  yaml
+})
 
 /**
  * 读 File 为 data URL。压缩前需要知道 MIME;
@@ -217,6 +248,26 @@ export function useEditorSetup(
         applySlashBlock(ed, range, 'blockquote', (c) => c.setParagraph().setBlockquote())
     },
     {
+      title: '代码块',
+      description: '带语法高亮的代码片段',
+      keywords: ['code', 'codeblock', 'daima', 'pre'],
+      icon: SquareCode,
+      command: ({ editor: ed, range }) => ed.chain().focus().deleteRange(range).setCodeBlock().run()
+    },
+    {
+      title: '表格',
+      description: '3×3 表格',
+      keywords: ['table', 'biaoge', 'grid'],
+      icon: Table,
+      command: ({ editor: ed, range }) =>
+        ed
+          .chain()
+          .focus()
+          .deleteRange(range)
+          .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+          .run()
+    },
+    {
       title: '分割线',
       description: '水平分隔',
       keywords: ['hr', 'divider', 'line', 'fengexian'],
@@ -226,9 +277,13 @@ export function useEditorSetup(
     }
   ]
 
+  // Tiptap 3 的 useEditor 只把 Editor 实例放进 shallowRef,不随 transaction 触发;
+  // 字数统计和底栏 active 态都需要一个显式的版本号来驱动 computed 重新求值
+  const editorRevision = ref(0)
+
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ link: false }),
+      StarterKit.configure({ link: false, codeBlock: false }),
       LinkExtension.configure({ openOnClick: false }),
       Placeholder.configure({ placeholder: '写点什么吧... (输入 / 快速插入)' }),
       TaskList,
@@ -239,6 +294,8 @@ export function useEditorSetup(
       Highlight.configure({ multicolor: true }),
       FontFamily,
       FontSize,
+      CodeBlockLowlight.configure({ lowlight }),
+      TableKit.configure({ table: { resizable: false } }),
       SlashMenu.configure({ items: slashItems })
     ],
     content: '',
@@ -308,6 +365,9 @@ export function useEditorSetup(
         }
         return false
       }
+    },
+    onTransaction: () => {
+      editorRevision.value++
     },
     onUpdate: () => {
       if (!getIsSwitching()) scheduleSave()
@@ -436,6 +496,7 @@ export function useEditorSetup(
 
   return {
     editor,
+    editorRevision,
     formatBtns,
     setFontSize,
     clearFontSize,

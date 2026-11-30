@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/vue-3'
 import TopToolbar from './components/TopToolbar.vue'
 import BottomBar from './components/BottomBar.vue'
 import LinkDialog from './components/LinkDialog.vue'
+import QuickCapture from './components/QuickCapture.vue'
 import Settings from './components/Settings.vue'
 import SearchPanel from './components/SearchPanel.vue'
 import SlashMenu from './components/SlashMenu.vue'
@@ -14,11 +15,13 @@ import { useNotch } from './composables/useNotch'
 import { usePillContent } from './composables/usePillContent'
 import { usePillFeeds } from './composables/usePillFeeds'
 import { useSettings, SETTINGS_DEFAULTS } from './composables/useSettings'
+import { useApiErrors } from './composables/useApiErrors'
 import { useSave } from './composables/useSave'
 import { usePages } from './composables/usePages'
 import { useEditorSetup, colorOptions, highlightColors } from './composables/useEditorSetup'
 import { setImportLimitProvider } from './utils/dataConverter'
 import { extractPageTitle, unnamedTitle } from './utils/pageTitle'
+import { collectTodos } from './utils/todo'
 import { closeSlashMenu } from './extensions/slashMenu'
 
 const {
@@ -31,6 +34,16 @@ const {
   loadSettings
 } = useSettings()
 
+// 后端命令失败(保存/读取/迁移)时 bridge 会写到这里;dbNotice 是启动时的库级提示
+const { apiError, dismissApiError } = useApiErrors()
+const dbNotice = ref('')
+
+function dismissNotice() {
+  // 一次只关掉当前显示的那条;若背后还有数据库提示,关掉错误后继续显示
+  if (apiError.value) dismissApiError()
+  else dbNotice.value = ''
+}
+
 // 导入备份的截断上限跟随设置里的页数上限
 setImportLimitProvider(() => parseInt(appSettings.value.maxPages || '10', 10))
 
@@ -38,6 +51,10 @@ const linkPromptVisible = ref(false)
 const linkUrlInput = ref('')
 const settingsVisible = ref(false)
 const searchVisible = ref(false)
+const quickCaptureVisible = ref(false)
+const quickCaptureSaving = ref(false)
+// 呼出快速记录前是否是药丸态:保存/取消后据此决定要不要收回去
+const quickCaptureWasNotched = ref(false)
 const searchPanelEl = ref<InstanceType<typeof SearchPanel> | null>(null)
 // Editor 内部结构复杂,deep ref 会对它做 UnwrapRef 展开,必须用 shallowRef(Tiptap 官方推荐)
 const tempEditor = shallowRef<Editor | undefined>(undefined)
@@ -90,23 +107,37 @@ watch(lastDeleted, (v) => {
   }, 5000)
 })
 
-// 自定义数据库路径不可达已回落默认位置:启动时查一次,8 秒提示避免静默换库
-// 被误认为数据丢失(移动硬盘/网络盘场景)
-const dbFallbackVisible = ref(false)
-onMounted(async () => {
-  try {
-    if (await window.api.isDbFallback()) {
-      dbFallbackVisible.value = true
-      setTimeout(() => (dbFallbackVisible.value = false), 8000)
-    }
-  } catch (e) {
-    console.error('[Notchpad] isDbFallback failed:', e)
-  }
-})
-
 async function handleUndoDelete() {
   undoToastVisible.value = false
   await undoDelete()
+}
+
+async function handleQuickCaptureSave(text: string) {
+  if (quickCaptureSaving.value) return
+  quickCaptureSaving.value = true
+  try {
+    // 当前页防抖窗口内的编辑先落库,再追加到收集箱
+    await flushSave()
+    const result = await window.api.appendToInbox(text)
+    // 收集箱可能刚被创建/内容已变:重载列表后选中它
+    await loadPages()
+    const idx = pages.value.findIndex((p) => p.id === result.page_id)
+    if (idx >= 0) selectPage(idx)
+    closeQuickCapture()
+  } catch (e) {
+    // 保留浮层让用户重试/复制;bridge 已把具体错误弹出来
+    console.error('[Notchpad] quick capture failed:', e)
+  } finally {
+    quickCaptureSaving.value = false
+  }
+}
+
+function closeQuickCapture() {
+  quickCaptureVisible.value = false
+  if (quickCaptureWasNotched.value) {
+    quickCaptureWasNotched.value = false
+    void window.api.enterNotch().catch(() => {})
+  }
 }
 
 const {
@@ -124,10 +155,16 @@ const {
 
 // 药丸显示内容(时钟/一言/天气/自定义文字,按设置轮播);一言与天气由 feeds 调度拉取
 const { quoteText: pillQuote, weatherText: pillWeather } = usePillFeeds(appSettings, isNotched)
+// 待办来源:汇总所有页面里未勾选的任务;内容只在页面保存后变化,计算量可控
+const pillTodo = computed(() => {
+  const { total } = collectTodos(pages.value)
+  return total > 0 ? `${total} 待办` : ''
+})
 const { displayText: pillText, currentSource: pillSource } = usePillContent(
   appSettings,
   pillQuote,
-  pillWeather
+  pillWeather,
+  pillTodo
 )
 
 watch(
@@ -146,8 +183,8 @@ watch(
 
 // 弹层(设置/搜索/链接)打开期间暂停"离开窗口即收起":
 // 原生下拉/菜单可能延伸出窗口边界,光标移到选项上会被误判为离开
-watch([settingsVisible, searchVisible, linkPromptVisible], ([s, f, l]) => {
-  window.api.setCollapsePause(Boolean(s || f || l))
+watch([settingsVisible, searchVisible, linkPromptVisible, quickCaptureVisible], ([s, f, l, q]) => {
+  window.api.setCollapsePause(Boolean(s || f || l || q))
 })
 
 // 收起刘海(窗口缩成药丸)时立即藏掉撤销 toast,避免它孤零零浮在 5 秒倒计时里;
@@ -155,6 +192,7 @@ watch([settingsVisible, searchVisible, linkPromptVisible], ([s, f, l]) => {
 watch(isNotched, (notched) => {
   if (!notched) return
   closeSlashMenu()
+  if (quickCaptureVisible.value) quickCaptureVisible.value = false
   if (undoToastVisible.value) {
     if (undoToastTimer) clearTimeout(undoToastTimer)
     undoToastVisible.value = false
@@ -163,6 +201,7 @@ watch(isNotched, (notched) => {
 
 const {
   editor,
+  editorRevision,
   formatBtns,
   setTextColor,
   setHighlight,
@@ -225,7 +264,11 @@ const pageTitles = computed(() =>
   })
 )
 
-const charCount = computed(() => editor.value?.state.doc.textContent.length ?? 0)
+const charCount = computed(() => {
+  // 读取 revision 建立响应式依赖:editor.state 本身不是响应式对象
+  void editorRevision.value
+  return editor.value?.state.doc.textContent.length ?? 0
+})
 
 // 图片点击预览:点编辑器里的 img 弹出全屏遮罩
 const previewSrc = ref('')
@@ -265,6 +308,8 @@ function handleSettingsUpdate(s: Record<string, string>) {
 }
 
 function handleKeydown(e: KeyboardEvent) {
+  // 快速记录浮层内的按键由组件自己处理,不再触发新建/删除页面等全局快捷键
+  if (quickCaptureVisible.value) return
   const ctrl = e.ctrlKey || e.metaKey
   // 带 Alt 的组合留给系统与全局快捷键处理(例如 Ctrl+Alt+Z 呼出窗口),
   // 否则按下呼出键时还会顺带触发一次本地的撤销
@@ -345,25 +390,57 @@ onMounted(async () => {
   initSettingsListeners()
   await loadPages()
   appReady.value = true
-  window.api.purgeExpiredDeleted()
+  void window.api.purgeExpiredDeleted().catch(() => {})
+
+  try {
+    const notice = await window.api.getDbNotice()
+    if (notice) dbNotice.value = notice
+  } catch (e) {
+    console.error('[Notchpad] getDbNotice failed:', e)
+  }
 
   window.api.onNotchChange((v: boolean) => {
     isNotched.value = v
   })
+  // 托盘退出:先把 600ms 防抖窗口内的编辑落库,再真正退出
+  window.api.onQuitRequested(async () => {
+    try {
+      await flushSave()
+    } catch (e) {
+      console.error('[Notchpad] flush before quit failed:', e)
+    }
+    window.api.quitApp()
+  })
+  window.api.onQuickCapture((wasNotched) => {
+    // 浮层已打开时重复按快捷键不重置输入内容
+    if (quickCaptureVisible.value) return
+    quickCaptureWasNotched.value = wasNotched
+    quickCaptureSaving.value = false
+    quickCaptureVisible.value = true
+  })
   document.addEventListener('keydown', handleKeydown)
+  window.addEventListener('blur', handleWindowBlur)
 
   // 趁窗口还是 opacity 0,把首次展开的冷启动开销静默预热掉;全部就绪后才亮窗
   await warmUpFirstExpand()
   window.api.rendererReady()
 })
 
+function handleWindowBlur() {
+  // 切到别的应用时也落一次盘,降低系统关机/进程被杀时丢最后一笔的概率
+  void flushSave()
+}
+
 onBeforeUnmount(() => {
   window.api.offNotchChange()
+  window.api.offQuitRequested()
+  window.api.offQuickCapture()
   editor.value?.destroy()
   cleanupSave()
   cleanupNotch()
   cleanupSettings()
   document.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('blur', handleWindowBlur)
 })
 </script>
 
@@ -434,7 +511,11 @@ onBeforeUnmount(() => {
               <EditorContent :editor="editor" />
             </div>
             <span class="char-count">{{ charCount }} 字</span>
-            <BottomBar :format-btns="formatBtns" @open-settings="settingsVisible = true" />
+            <BottomBar
+              :format-btns="formatBtns"
+              :editor-revision="editorRevision"
+              @open-settings="settingsVisible = true"
+            />
           </div>
           <div class="save-status">
             <div class="save-indicator" :class="{ saving: saveStatus === 'saving' }">
@@ -458,6 +539,7 @@ onBeforeUnmount(() => {
   <Settings
     :visible="settingsVisible"
     :flush-save="flushSave"
+    :current-page="pages[currentIndex] || null"
     @close="settingsVisible = false"
     @update-settings="handleSettingsUpdate"
   />
@@ -479,6 +561,12 @@ onBeforeUnmount(() => {
     :initial-url="linkUrlInput"
     @confirm="confirmLink"
     @cancel="linkPromptVisible = false"
+  />
+  <QuickCapture
+    :visible="quickCaptureVisible"
+    :saving="quickCaptureSaving"
+    @save="handleQuickCaptureSave"
+    @close="closeQuickCapture"
   />
 
   <SearchPanel
@@ -504,8 +592,9 @@ onBeforeUnmount(() => {
     </div>
   </Transition>
   <Transition name="undo-toast">
-    <div v-if="dbFallbackVisible" class="undo-toast">
-      <span class="undo-text">⚠ 自定义数据库路径不可用,已临时使用默认位置;路径恢复后重启应用</span>
+    <div v-if="apiError || dbNotice" class="undo-toast notice-toast" role="alert">
+      <span class="undo-text">{{ apiError || dbNotice }}</span>
+      <button class="undo-btn" @click="dismissNotice">知道了</button>
     </div>
   </Transition>
 </template>

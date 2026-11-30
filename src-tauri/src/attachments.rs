@@ -102,7 +102,10 @@ fn read_data_url(name: &str, db_path: &Path) -> Result<String, String> {
 // ======== Tauri commands ========
 
 #[tauri::command(async)]
-pub fn save_attachment(state: tauri::State<'_, crate::db::App>, data_url: String) -> serde_json::Value {
+pub fn save_attachment(
+  state: tauri::State<'_, crate::db::App>,
+  data_url: String,
+) -> serde_json::Value {
   let db_path = crate::db::lock_db_path(&state).clone().unwrap_or_default();
   match save_data_url(&data_url, &db_path) {
     Ok(name) => {
@@ -147,7 +150,8 @@ pub fn handle_protocol(
 
 // ======== 内联图片一次性迁移(Electron 版 migrateInlineImages 的移植) ========
 fn extract_inline_images(html: &str, db_path: &Path) -> String {
-  let re = regex::Regex::new(r#"(?i)(<img[^>]+src=")(data:image/[a-z0-9.+-]+;base64,)([^"]+)(""#)
+  // 第 4 个捕获组是收尾引号,别漏掉右括号 —— 否则正则在运行时直接编译失败
+  let re = regex::Regex::new(r#"(?i)(<img[^>]+src=")(data:image/[a-z0-9.+-]+;base64,)([^"]+)(")"#)
     .expect("内置正则必定合法");
   re.replace_all(html, |caps: &regex::Captures| {
     let data_url = format!("{}{}", &caps[2], &caps[3]);
@@ -170,7 +174,11 @@ pub fn migrate_inline_images(state: &crate::db::App) -> usize {
   let migrated = {
     let guard = crate::db::lock_db(state);
     let Some(conn) = guard.as_ref() else { return 0 };
-    let Ok(mut stmt) = conn.prepare("SELECT id, content FROM pages WHERE content LIKE '%data:image%'") else { return 0 };
+    let Ok(mut stmt) =
+      conn.prepare("SELECT id, content FROM pages WHERE content LIKE '%data:image%'")
+    else {
+      return 0;
+    };
     let rows: Vec<(i64, String)> = stmt
       .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
       .map(|iter| iter.filter_map(|r| r.ok()).collect())
@@ -191,7 +199,10 @@ pub fn migrate_inline_images(state: &crate::db::App) -> usize {
     for (id, content) in rows {
       let replaced = extract_inline_images(&content, &db_path);
       if replaced != content {
-        let _ = conn.execute("UPDATE pages SET content = ?1 WHERE id = ?2", rusqlite::params![replaced, id]);
+        let _ = conn.execute(
+          "UPDATE pages SET content = ?1 WHERE id = ?2",
+          rusqlite::params![replaced, id],
+        );
         count += 1;
       }
     }
@@ -276,7 +287,9 @@ pub fn clean_attachments_impl(db_path: &Path) -> u32 {
       continue;
     }
     let file_name = entry.file_name();
-    let Some(name) = file_name.to_str() else { continue };
+    let Some(name) = file_name.to_str() else {
+      continue;
+    };
     if name_re.captures(name).is_none() || referenced.contains(&name.to_lowercase()) {
       continue;
     }
@@ -335,4 +348,24 @@ fn dir_stats(dir: &Path) -> (u32, u64) {
 
 fn dir_size(dir: &Path) -> u64 {
   dir_stats(dir).1
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn extract_inline_images_replaces_data_urls() {
+    let dir = std::env::temp_dir().join(format!("notch-inline-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("memo.db");
+    let html = r#"<p><img src="data:image/png;base64,iVBORw0KGgo="></p>"#;
+
+    let out = extract_inline_images(html, &db_path);
+
+    assert!(!out.contains("data:image"), "内联 base64 应被替换");
+    assert!(out.contains("attachments/"), "应留下附件引用: {out}");
+    let _ = fs::remove_dir_all(&dir);
+  }
 }

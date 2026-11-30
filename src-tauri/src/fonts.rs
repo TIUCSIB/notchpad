@@ -28,8 +28,10 @@ mod platform {
     unsafe {
       let hdc = GetDC(None);
       if !hdc.is_invalid() {
-        let mut logfont = LOGFONTW::default();
-        logfont.lfCharSet = DEFAULT_CHARSET;
+        let logfont = LOGFONTW {
+          lfCharSet: DEFAULT_CHARSET,
+          ..Default::default()
+        };
         // lfFaceName 保持全 0 = 枚举所有字体族
         let callback: FONTENUMPROCW = Some(enum_font_callback);
         let _ = EnumFontFamiliesExW(

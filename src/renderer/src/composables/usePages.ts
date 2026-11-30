@@ -49,14 +49,25 @@ export function usePages(
   }
 
   async function loadPages() {
-    pages.value = await window.api.getPages()
+    // 重载(导入/回收站恢复)后尽量留在当前页;页被删了才回退第一页
+    const currentId = currentPage()?.id ?? null
+    try {
+      pages.value = await window.api.getPages()
+    } catch (e) {
+      // bridge 已提示用户;保留现有列表,不要把界面清空成"没有笔记"
+      console.error('[Notchpad] loadPages failed:', e)
+      return
+    }
     if (pages.value.length > 0) {
-      // 清掉当前索引:页面列表重载(回收站恢复/导入)后数组可能整体错位,
+      // 清掉当前索引:页面列表重载后数组可能整体错位,
       // 旧索引在 selectPage 的同索引守卫下会跳过加载,编辑器停留在旧内容上,
-      // 后续自动保存还会把旧内容写进错位页的行(同 undoDelete 的问题)。
-      // 启动时 currentIndex 本就是 -1,此重置只影响 _reload 场景
+      // 后续自动保存还会把旧内容写进错位页的行(同 undoDelete 的问题)
+      const targetIndex = currentId == null ? -1 : pages.value.findIndex((p) => p.id === currentId)
       currentIndex.value = -1
-      selectPage(0)
+      selectPage(targetIndex >= 0 ? targetIndex : 0)
+    } else {
+      currentIndex.value = -1
+      editor.value?.commands.setContent('')
     }
   }
 
@@ -108,11 +119,16 @@ export function usePages(
     if (currentIndex.value < 0) return
     const page = currentPage()
     if (!page) return
-    // 先落库防抖窗口内的编辑,软删除快照才是最新内容
-    await flushSave()
-    // 返回 false(删除失败)时本地列表不动
-    const deleted = await window.api.deletePage(page.id)
-    if (!deleted) return
+    try {
+      // 先落库防抖窗口内的编辑,软删除快照才是最新内容
+      await flushSave()
+      // 返回 false(删除失败)时本地列表不动
+      const deleted = await window.api.deletePage(page.id)
+      if (!deleted) return
+    } catch (e) {
+      console.error('[Notchpad] deletePage failed:', e)
+      return
+    }
     lastDeleted.value = { id: page.id, title: pageDisplayTitle(page, currentIndex.value) }
     scrollPositions.delete(page.id)
     pages.value.splice(currentIndex.value, 1)
@@ -131,20 +147,26 @@ export function usePages(
     const deleted = lastDeleted.value
     if (!deleted) return
     lastDeleted.value = null
-    const restored = await window.api.restoreDeletedPage(deleted.id)
-    if (!restored) return
-    pages.value = await window.api.getPages()
-    const idx = pages.value.findIndex((p: Page) => p.id === restored.id)
-    if (idx >= 0) {
-      // 清掉当前索引:恢复页常与自动选中的下一页同索引,
-      // 不重置的话 selectPage 的同索引守卫会跳过加载,
-      // 编辑器停留在下一页内容上,后续自动保存还会把它写进恢复页的行
-      currentIndex.value = -1
-      selectPage(idx)
+    try {
+      const restored = await window.api.restoreDeletedPage(deleted.id)
+      if (!restored) return
+      pages.value = await window.api.getPages()
+      const idx = pages.value.findIndex((p: Page) => p.id === restored.id)
+      if (idx >= 0) {
+        // 清掉当前索引:恢复页常与自动选中的下一页同索引,
+        // 不重置的话 selectPage 的同索引守卫会跳过加载,
+        // 编辑器停留在下一页内容上,后续自动保存还会把它写进恢复页的行
+        currentIndex.value = -1
+        selectPage(idx)
+      }
+    } catch (e) {
+      console.error('[Notchpad] undoDelete failed:', e)
     }
   }
 
   async function reorderPages(fromIndex: number, toIndex: number) {
+    const previousPages = pages.value
+    const previousIndex = currentIndex.value
     const arr = [...pages.value]
     const [moved] = arr.splice(fromIndex, 1)
     arr.splice(toIndex, 0, moved)
@@ -156,26 +178,41 @@ export function usePages(
     } else if (fromIndex > currentIndex.value && toIndex <= currentIndex.value) {
       currentIndex.value++
     }
-    await window.api.reorderPages(arr.map((p) => p.id))
+    try {
+      await window.api.reorderPages(arr.map((p) => p.id))
+    } catch (e) {
+      console.error('[Notchpad] reorderPages failed:', e)
+      // 只有当前仍是这次乐观排序的结果时才回滚,避免覆盖用户后续的拖拽
+      if (pages.value === arr) {
+        pages.value = previousPages
+        currentIndex.value = previousIndex
+      }
+    }
   }
 
   async function togglePinPage(id: number) {
-    // 置顶会按数据库内容重置编辑器,先把防抖窗口内未落库的编辑写掉
-    await flushSave()
-    const oldPageId = currentPage()?.id
-    const updatedPages = await window.api.togglePinPage(id)
-    pages.value = updatedPages
-    if (oldPageId != null) {
-      const newIdx = updatedPages.findIndex((p: Page) => p.id === oldPageId)
-      if (newIdx >= 0) {
-        currentIndex.value = newIdx
-        editor.value?.commands.setContent(updatedPages[newIdx].content || '', { emitUpdate: false })
+    try {
+      // 置顶会按数据库内容重置编辑器,先把防抖窗口内未落库的编辑写掉
+      await flushSave()
+      const oldPageId = currentPage()?.id
+      const updatedPages = await window.api.togglePinPage(id)
+      pages.value = updatedPages
+      if (oldPageId != null) {
+        const newIdx = updatedPages.findIndex((p: Page) => p.id === oldPageId)
+        if (newIdx >= 0) {
+          currentIndex.value = newIdx
+          editor.value?.commands.setContent(updatedPages[newIdx].content || '', {
+            emitUpdate: false
+          })
+        }
+      } else if (updatedPages.length > 0) {
+        selectPage(0)
+      } else {
+        currentIndex.value = -1
+        editor.value?.commands.setContent('')
       }
-    } else if (updatedPages.length > 0) {
-      selectPage(0)
-    } else {
-      currentIndex.value = -1
-      editor.value?.commands.setContent('')
+    } catch (e) {
+      console.error('[Notchpad] togglePinPage failed:', e)
     }
   }
 

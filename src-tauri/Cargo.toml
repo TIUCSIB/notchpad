@@ -1,6 +1,6 @@
 [package]
 name = "notchpad"
-version = "1.5.8"
+version = "1.6.0"
 description = "一款刘海风格的桌面笔记应用"
 edition = "2021"
 
@@ -29,6 +29,7 @@ windows = { version = "0.62", features = [
 dirs = "7.0.0"
 tauri-plugin-updater = "2.13.3"
 tauri-plugin-process = "2.4.0"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query", "system-proxy"] }
 
 [profile.release]
 codegen-units = 1
